@@ -5,3 +5,26 @@ entry = src/rill.noqeri
 profile = library
 target = portable
 license = "Apache-2.0"
+
+dependencies {
+    noqeri_bytes = "../noqeri-bytes"
+    noqeri_cli = "../noqeri-cli"
+    noqeri_compress = "../noqeri-compress"
+    noqeri_crypto = "../noqeri-crypto"
+    noqeri_fs = "../noqeri-fs"
+    noqeri_http = "../noqeri-http"
+    noqeri_json = "../noqeri-json"
+    noqeri_log = "../noqeri-log"
+    noqeri_net = "../noqeri-net"
+    noqeri_os = "../noqeri-os"
+    noqeri_path = "../noqeri-path"
+    noqeri_rand = "../noqeri-rand"
+    noqeri_regex = "../noqeri-regex"
+    noqeri_sqlite = "../noqeri-sqlite"
+    noqeri_std_io = "../noqeri-std-io"
+    noqeri_sync = "../noqeri-sync"
+    noqeri_test = "../noqeri-test"
+    noqeri_time = "../noqeri-time"
+    noqeri_url = "../noqeri-url"
+    noqeri_web = "../noqeri-web"
+}

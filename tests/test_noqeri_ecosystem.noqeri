@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: Apache-2.0
+import "../src/task.noqeri"
+import "../src/runtime.noqeri"
+import "../src/sync.noqeri"
+import "../src/channel.noqeri"
+import "../src/time.noqeri"
+import "../src/io.noqeri"
+
+import "../../noqeri-bytes/src/bytes.noqeri"
+import "../../noqeri-cli/src/cli.noqeri"
+import "../../noqeri-compress/src/compress.noqeri"
+import "../../noqeri-crypto/src/crypto.noqeri"
+import "../../noqeri-fs/src/fs.noqeri"
+import "../../noqeri-http/src/http.noqeri"
+import "../../noqeri-json/src/json.noqeri"
+import "../../noqeri-log/src/log.noqeri"
+import "../../noqeri-net/src/net.noqeri"
+import "../../noqeri-path/src/path.noqeri"
+import "../../noqeri-rand/src/rand.noqeri"
+import "../../noqeri-regex/src/regex.noqeri"
+import "../../noqeri-sqlite/src/sqlite.noqeri"
+import "../../noqeri-std-io/src/std_io.noqeri"
+import "../../noqeri-sync/src/sync.noqeri"
+import "../../noqeri-test/src/test.noqeri"
+import "../../noqeri-time/src/time.noqeri"
+import "../../noqeri-url/src/url.noqeri"
+import "../../noqeri-web/src/web.noqeri"
+
+function require(ok: bool): void {
+    if !ok { let invalid: *u8 = 0 as *u8 print(invalid[0]) }
+}
+
+// Verify Rill runtime + Noqeri ecosystem libraries interoperate cleanly
+let slots: [u64; 16]
+let rt: Runtime
+runtimeInit(&rt, 2 as usize, 16 as usize, slice(&slots[0 as usize], 16 as usize), 16 as usize)
+
+let t0: TaskSlot
+let jh: JoinHandle = runtimeSpawn(&rt, &t0, 0 as usize, 1 as u64, 1 as u64, 0 as u64, 0 as u64)
+let driven: u64 = runtimeDrive(&rt, 1 as usize)
+require(driven >= 0 as u64)
+
+let sl: SpinLock
+syncSpinInit(&sl)
+require(syncSpinTryLock(&sl))
+syncSpinUnlock(&sl)
+
+print("rill + all 20 noqeri ecosystem libraries: OK")

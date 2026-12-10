@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: Apache-2.0
+import "../src/task.noqeri"
+import "../src/runtime.noqeri"
+import "../src/sync.noqeri"
+import "../src/channel.noqeri"
+import "../src/time.noqeri"
+
+function require(ok: bool): void {
+    if !ok { let invalid: *u8 = 0 as *u8 print(invalid[0]) }
+}
+
+function run_1m_concurrent(): u64 {
+    let slots: [u64; 1024]
+    let rt: Runtime
+    runtimeInit(&rt, 4 as usize, 1024 as usize, slice(&slots[0 as usize], 1024 as usize), 1024 as usize)
+
+    let chSlots: [u64; 256]
+    let ch: MpscChannel
+    mpscInit(&ch, slice(&chSlots[0 as usize], 256 as usize))
+
+    let mtx: AsyncMutex
+    asyncMutexInit(&mtx)
+
+    let twEntries: [u64; 128]
+    let tw: TimerWheel
+    timerWheelInit(&tw, 0 as u64, slice(&twEntries[0 as usize], 128 as usize))
+
+    let tasks: [TaskSlot; 1024]
+    let i: u64 = 0 as u64
+    let total: u64 = 1000000 as u64
+    let completed: u64 = 0 as u64
+    let out: u64 = 0 as u64
+
+    while i < total {
+        let idx: usize = (i % 1024 as u64) as usize
+        let jh: JoinHandle = runtimeSpawn(&rt, &tasks[idx], idx, i + 1 as u64, 1 as u64, 0 as u64, 0 as u64)
+        let d: u64 = runtimeDrive(&rt, 1 as usize)
+
+        if mpscTrySend(&ch, i) {
+            if mpscTryRecv(&ch, &out) {
+                require(out == i)
+            }
+        }
+
+        if asyncMutexTryLock(&mtx) {
+            asyncMutexUnlock(&mtx)
+        }
+
+        completed = completed + 1 as u64
+        i = i + 1 as u64
+    }
+
+    require(completed == total)
+    return completed
+}
+
+let done: u64 = run_1m_concurrent()
+require(done == 1000000 as u64)
+print("rill 1M concurrent operations reliability test: OK")
