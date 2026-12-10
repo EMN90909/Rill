@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: Apache-2.0
+module main
+
+import "../src/task.noqeri"
+import "../src/runtime.noqeri"
+import "../src/channel.noqeri"
+import "../src/time.noqeri"
+import "../src/sync.noqeri"
+import "../../noqeri-json/src/json.noqeri"
+
+function main(): i32 {
+    let rt: Runtime
+    let readySlots: [16]u64
+    runtimeInit(&rt, 1 as usize, 16 as usize, readySlots, 16 as usize)
+
+    let ch: MpscChannel
+    let chBuf: [8]u64
+    mpscInit(&ch, chBuf)
+
+    let wheel: TimerWheel
+    let timerEntries: [12]u64
+    timerWheelInit(&wheel, 0 as u64, timerEntries)
+
+    let parent: CancellationToken
+    cancellationTokenInit(&parent, null)
+    let token: CancellationToken
+    cancellationTokenInit(&token, &parent)
+
+    let slot: TaskSlot
+    let handle: JoinHandle = runtimeSpawn(&rt, &slot, 0 as usize, 1 as u64, 1 as u64, 0 as u64, 0 as u64)
+
+    // Schedule a timer and advance
+    timerSchedule(&wheel, 50 as u64, 1 as u64)
+    timerAdvance(&wheel, 50 as u64)
+    let woken: u64 = timerPollWake(&wheel, &rt.ready)
+    if woken != 1 as u64 { return 1 }
+
+    // Send and receive through MPSC channel
+    if !mpscTrySend(&ch, 42 as u64) { return 2 }
+    let val: u64 = 0 as u64
+    if !mpscTryRecv(&ch, &val) { return 3 }
+    if val != 42 as u64 { return 4 }
+
+    // Use noqeri-json token helper
+    if jsonTokenObjectBegin() != 1 { return 5 }
+
+    // Cancel token and shutdown runtime
+    cancel(&token)
+    if !isCancelled(&token) { return 6 }
+
+    runtimeShutdown(&rt)
+    return 0
+}

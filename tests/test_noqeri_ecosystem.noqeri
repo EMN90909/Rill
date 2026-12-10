@@ -38,7 +38,9 @@ runtimeInit(&rt, 2 as usize, 16 as usize, slice(&slots[0 as usize], 16 as usize)
 let t0: TaskSlot
 let jh: JoinHandle = runtimeSpawn(&rt, &t0, 0 as usize, 1 as u64, 1 as u64, 0 as u64, 0 as u64)
 let driven: u64 = runtimeDrive(&rt, 1 as usize)
-require(driven >= 0 as u64)
+require(driven == 1 as u64)
+require(runtimeCompletedTasks(&rt) == 1 as u64)
+require(runtimeActiveTasks(&rt) == 0 as u64)
 
 let sl: SpinLock
 syncSpinInit(&sl)

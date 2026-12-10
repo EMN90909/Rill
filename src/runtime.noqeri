@@ -27,7 +27,7 @@ function readyQueueInit(q: *ReadyQueue, slots: []u64, cap: usize): void {
     q.slots = slots
 }
 
-function readyQueuePush(q: *ReadyQueue, val: u64): bool {
+export function readyQueuePush(q: *ReadyQueue, val: u64): bool {
     let cap64: u64 = q.cap as u64
     if cap64 == 0 as u64 {
         return false
@@ -101,6 +101,14 @@ export function runtimeTick(rt: *Runtime): bool {
     let slotIdx: u64 = 0 as u64
     if !readyQueuePop(&rt.ready, &slotIdx) {
         return false
+    }
+    let active: u64 = atomic.load(&rt.activeTasks)
+    while active > 0 as u64 && atomic.compareExchange(&rt.activeTasks, active, active - 1 as u64) != active {
+        active = atomic.load(&rt.activeTasks)
+    }
+    let comp: u64 = atomic.load(&rt.completedTasks)
+    while atomic.compareExchange(&rt.completedTasks, comp, comp + 1 as u64) != comp {
+        comp = atomic.load(&rt.completedTasks)
     }
     let t: u64 = atomic.load(&rt.ticks)
     while atomic.compareExchange(&rt.ticks, t, t + 1 as u64) != t {

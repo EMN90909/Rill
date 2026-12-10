@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 module rill.time
 
+import "./runtime.noqeri"
+
 record TimerEntry {
     deadlineMs: u64
     taskId: u64
@@ -70,6 +72,17 @@ export function timerPoll(wheel: *TimerWheel, outTaskId: *u64): bool {
         i = i + 1 as usize
     }
     return false
+}
+
+export function timerPollWake(wheel: *TimerWheel, ready: *ReadyQueue): u64 {
+    let woken: u64 = 0 as u64
+    let taskId: u64 = 0 as u64
+    while timerPoll(wheel, &taskId) {
+        if readyQueuePush(ready, taskId) {
+            woken = woken + 1 as u64
+        }
+    }
+    return woken
 }
 
 export function intervalInit(interval: *Interval, startMs: u64, periodMs: u64): void {

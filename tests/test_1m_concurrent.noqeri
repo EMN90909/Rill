@@ -51,6 +51,7 @@ function run_1m_concurrent(): u64 {
     }
 
     require(completed == total)
+    require(runtimeCompletedTasks(&rt) == total)
     return completed
 }
 

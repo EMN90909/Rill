@@ -76,10 +76,7 @@ export function asyncMutexPollLock(m: *AsyncMutex): bool {
     if asyncMutexTryLock(m) {
         return true
     }
-    let w: u64 = atomic.load(&m.waiters)
-    while atomic.compareExchange(&m.waiters, w, w + 1 as u64) != w {
-        w = atomic.load(&m.waiters)
-    }
+    atomic.compareExchange(&m.waiters, 0 as u64, 1 as u64)
     return false
 }
 
@@ -162,7 +159,11 @@ export function asyncRwLockReleaseWrite(rw: *AsyncRwLock): void {
     atomic.store(&rw.state, rwUnlocked())
     let w: u64 = atomic.load(&rw.waiters)
     if w > 0 as u64 {
-        atomic.store(&rw.waiters, 0 as u64)
+        while w > 0 as u64 {
+            let obs: u64 = atomic.compareExchange(&rw.waiters, w, w - 1 as u64)
+            if obs == w { return }
+            w = obs
+        }
     }
 }
 

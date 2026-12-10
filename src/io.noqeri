@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 module rill.io
 
+import "./runtime.noqeri"
+
 
 record Reactor {
     registered: u64
@@ -46,6 +48,14 @@ export function reactorPoll(r: *Reactor, readyMask: u64): u64 {
     r.pollCount = r.pollCount + 1 as u64
     r.readyMask = readyMask
     return r.readyMask
+}
+
+export function reactorPollWake(r: *Reactor, readyMask: u64, ready: *ReadyQueue, taskId: u64): u64 {
+    let mask: u64 = reactorPoll(r, readyMask)
+    if mask != 0 as u64 {
+        readyQueuePush(ready, taskId)
+    }
+    return mask
 }
 
 export function streamInit(s: *AsyncStream, fd: u64): void {
