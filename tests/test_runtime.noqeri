@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: Apache-2.0
+import "../src/task.noqeri"
+import "../src/runtime.noqeri"
+
+function require(cond: bool): void {
+    if !cond {
+        let invalid: *u8 = 0 as *u8
+        print(invalid[0])
+    }
+}
+
+function test_task_and_waker(): int {
+    let slot: TaskSlot
+    taskInit(&slot, 1 as u64, 10 as u64, 42 as u64, 1 as u64)
+    require(atomic.load(&slot.id) == 1 as u64)
+    require(atomic.load(&slot.state) == 1 as u64)
+    require(!taskIsDone(&slot))
+    require(!taskIsCancelled(&slot))
+
+    let waker: Waker = wakerCreate(1 as u64, 0 as usize)
+    require(wakerWake(&waker, &slot))
+    require(atomic.load(&waker.wakeCount) == 1 as u64)
+    require(atomic.load(&slot.woken) == 1 as u64)
+
+    let wrongWaker: Waker = wakerCreate(99 as u64, 0 as usize)
+    require(!wakerWake(&wrongWaker, &slot))
+
+    require(taskCancel(&slot))
+    require(taskIsCancelled(&slot))
+    require(!taskCancel(&slot))
+    require(!taskWake(&slot))
+
+    let doneSlot: TaskSlot
+    taskInit(&doneSlot, 2 as u64, 20 as u64, 0 as u64, 0 as u64)
+    atomic.store(&doneSlot.state, 3 as u64)
+    require(taskIsDone(&doneSlot))
+    require(!taskCancel(&doneSlot))
+    require(!taskWake(&doneSlot))
+
+    return 1
+}
+
+function test_runtime_and_join_handle(): int {
+    let readySlots: [u64; 16]
+    let rt: Runtime
+    runtimeInit(&rt, 2 as usize, 16 as usize, slice(&readySlots[0 as usize], 16 as usize), 16 as usize)
+
+    require(!runtimeIsShutdown(&rt))
+    require(runtimeActiveTasks(&rt) == 0 as u64)
+    require(runtimeCompletedTasks(&rt) == 0 as u64)
+
+    let slot0: TaskSlot
+    let h0: JoinHandle = runtimeSpawn(&rt, &slot0, 0 as usize, 101 as u64, 1 as u64, 7 as u64, 0 as u64)
+    require(runtimeActiveTasks(&rt) == 1 as u64)
+    require(!joinHandleReady(&h0))
+
+    require(runtimeYieldNow(&rt, &slot0, 0 as usize))
+    let ticks: usize = runtimeDrive(&rt, 8 as usize)
+    require(ticks == 2 as usize)
+    require(!runtimeTick(&rt))
+
+    atomic.store(&h0.result, 777 as u64)
+    atomic.store(&h0.done, 1 as u64)
+    require(joinHandleReady(&h0))
+    require(runtimeBlockOn(&rt, &h0, 4 as usize) == 777 as u64)
+    require(joinHandleResult(&h0) == 777 as u64)
+
+    runtimeShutdown(&rt)
+    require(runtimeIsShutdown(&rt))
+    require(!runtimeTick(&rt))
+    require(!runtimeYieldNow(&rt, &slot0, 0 as usize))
+
+    return 1
+}
+
+require(test_task_and_waker() == 1)
+require(test_runtime_and_join_handle() == 1)
+print("rill task & runtime tests: OK")

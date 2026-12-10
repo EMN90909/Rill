@@ -1,0 +1,38 @@
+name: Rill CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test-and-benchmark:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Rill
+        uses: actions/checkout@v4
+
+      - name: Checkout Noqeri compiler
+        uses: actions/checkout@v4
+        with:
+          repository: EMN90909/Noqeri
+          path: noqeri-compiler
+
+      - name: Build Noqeri
+        run: |
+          cd noqeri-compiler
+          make build
+
+      - name: Run Rill Unit Tests
+        run: |
+          NQ=./noqeri-compiler/build/noqeri
+          for t in tests/test_*.noqeri; do
+            echo "Running $t..."
+            $NQ run "$t"
+          done
+
+      - name: Run Rill Benchmarks
+        run: |
+          NQ=./noqeri-compiler/build/noqeri
+          /usr/bin/time -p $NQ run benchmarks/bench_rill.noqeri

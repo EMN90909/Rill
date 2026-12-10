@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: Apache-2.0
+module rill.task
+
+const POLL_PENDING: u64 = 0 as u64
+const POLL_READY: u64 = 1 as u64
+const POLL_CANCELLED: u64 = 2 as u64
+
+const TASK_IDLE: u64 = 0 as u64
+const TASK_QUEUED: u64 = 1 as u64
+const TASK_RUNNING: u64 = 2 as u64
+const TASK_DONE: u64 = 3 as u64
+const TASK_CANCELLED: u64 = 4 as u64
+
+record TaskSlot {
+    id: u64
+    state: u64
+    woken: u64
+    priority: u64
+    pollFnId: u64
+    ctx: u64
+    result: u64
+}
+
+record JoinHandle {
+    taskId: u64
+    slotIndex: usize
+    done: u64
+    result: u64
+}
+
+record Waker {
+    taskId: u64
+    slotIndex: usize
+    wakeCount: u64
+}
+
+export function taskInit(slot: *TaskSlot, id: u64, pollFnId: u64, ctx: u64, priority: u64): void {
+    atomic.store(&slot.id, id)
+    atomic.store(&slot.state, 1 as u64)
+    atomic.store(&slot.woken, 0 as u64)
+    atomic.store(&slot.priority, priority)
+    atomic.store(&slot.pollFnId, pollFnId)
+    atomic.store(&slot.ctx, ctx)
+    atomic.store(&slot.result, 0 as u64)
+}
+
+export function taskWake(slot: *TaskSlot): bool {
+    let st: u64 = atomic.load(&slot.state)
+    if st == 3 as u64 || st == 4 as u64 {
+        return false
+    }
+    atomic.store(&slot.woken, 1 as u64)
+    if st == 0 as u64 {
+        atomic.compareExchange(&slot.state, 0 as u64, 1 as u64)
+    }
+    return true
+}
+
+export function taskCancel(slot: *TaskSlot): bool {
+    let st: u64 = atomic.load(&slot.state)
+    while st != 3 as u64 && st != 4 as u64 {
+        let prev: u64 = atomic.compareExchange(&slot.state, st, 4 as u64)
+        if prev == st {
+            return true
+        }
+        st = prev
+    }
+    return false
+}
+
+export function taskIsDone(slot: *TaskSlot): bool {
+    return atomic.load(&slot.state) == 3 as u64
+}
+
+export function taskIsCancelled(slot: *TaskSlot): bool {
+    return atomic.load(&slot.state) == 4 as u64
+}
+
+export function wakerCreate(taskId: u64, slotIndex: usize): Waker {
+    let w: Waker
+    w.taskId = taskId
+    w.slotIndex = slotIndex
+    atomic.store(&w.wakeCount, 0 as u64)
+    return w
+}
+
+export function wakerWake(waker: *Waker, slot: *TaskSlot): bool {
+    if atomic.load(&slot.id) != waker.taskId {
+        return false
+    }
+    let count: u64 = atomic.load(&waker.wakeCount)
+    while atomic.compareExchange(&waker.wakeCount, count, count + 1 as u64) != count {
+        count = atomic.load(&waker.wakeCount)
+    }
+    return taskWake(slot)
+}
+
+export function joinHandleReady(handle: *JoinHandle): bool {
+    return atomic.load(&handle.done) != 0 as u64
+}
+
+export function joinHandleResult(handle: *JoinHandle): u64 {
+    return atomic.load(&handle.result)
+}

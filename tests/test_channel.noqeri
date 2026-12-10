@@ -1,0 +1,124 @@
+// SPDX-License-Identifier: Apache-2.0
+import "../src/channel.noqeri"
+
+function require(cond: bool): void {
+    if !cond { let invalid: *u8 = 0 as *u8 print(invalid[0]) }
+}
+
+function test_oneshot(): int {
+    let ch: Oneshot
+    oneshotInit(&ch)
+    require(!oneshotIsClosed(&ch))
+
+    let out: u64 = 0 as u64
+    require(!oneshotTryRecv(&ch, &out))
+    require(oneshotSend(&ch, 42 as u64))
+    require(!oneshotSend(&ch, 99 as u64))
+    require(oneshotTryRecv(&ch, &out))
+    require(out == 42 as u64)
+    require(oneshotIsClosed(&ch))
+    require(!oneshotTryRecv(&ch, &out))
+
+    let ch2: Oneshot
+    oneshotInit(&ch2)
+    oneshotClose(&ch2)
+    require(oneshotIsClosed(&ch2))
+    require(!oneshotSend(&ch2, 7 as u64))
+    return 1
+}
+
+function test_mpsc(): int {
+    let slots: [u64; 4]
+    let ch: MpscChannel
+    mpscInit(&ch, slice(&slots[0 as usize], 4 as usize))
+    require(!mpscIsClosed(&ch))
+    require(mpscLen(&ch) == 0 as u64)
+
+    require(mpscTrySend(&ch, 10 as u64))
+    require(mpscTrySend(&ch, 20 as u64))
+    require(mpscTrySend(&ch, 30 as u64))
+    require(mpscTrySend(&ch, 40 as u64))
+    require(!mpscTrySend(&ch, 50 as u64))
+    require(mpscLen(&ch) == 4 as u64)
+
+    let out: u64 = 0 as u64
+    require(mpscTryRecv(&ch, &out))
+    require(out == 10 as u64)
+    require(mpscTryRecv(&ch, &out))
+    require(out == 20 as u64)
+    require(mpscLen(&ch) == 2 as u64)
+
+    require(mpscTrySend(&ch, 60 as u64))
+    require(mpscLen(&ch) == 3 as u64)
+
+    mpscClose(&ch)
+    require(mpscIsClosed(&ch))
+    require(!mpscTrySend(&ch, 70 as u64))
+
+    require(mpscTryRecv(&ch, &out))
+    require(out == 30 as u64)
+    require(mpscTryRecv(&ch, &out))
+    require(out == 40 as u64)
+    require(mpscTryRecv(&ch, &out))
+    require(out == 60 as u64)
+    require(!mpscTryRecv(&ch, &out))
+    return 1
+}
+
+function test_broadcast(): int {
+    let slots: [u64; 3]
+    let ch: BroadcastChannel
+    broadcastInit(&ch, slice(&slots[0 as usize], 3 as usize))
+
+    let c1: u64 = 0 as u64
+    let c2: u64 = 0 as u64
+    let out: u64 = 0 as u64
+    require(!broadcastTryRecvAt(&ch, &c1, &out))
+
+    require(broadcastSend(&ch, 100 as u64))
+    require(broadcastSend(&ch, 200 as u64))
+    require(broadcastTryRecvAt(&ch, &c1, &out))
+    require(out == 100 as u64)
+    require(broadcastTryRecvAt(&ch, &c2, &out))
+    require(out == 100 as u64)
+
+    require(broadcastSend(&ch, 300 as u64))
+    require(broadcastSend(&ch, 400 as u64))
+
+    require(broadcastTryRecvAt(&ch, &c1, &out))
+    require(out == 200 as u64)
+    require(broadcastTryRecvAt(&ch, &c1, &out))
+    require(out == 300 as u64)
+    require(broadcastTryRecvAt(&ch, &c1, &out))
+    require(out == 400 as u64)
+    require(!broadcastTryRecvAt(&ch, &c1, &out))
+
+    broadcastClose(&ch)
+    require(!broadcastSend(&ch, 500 as u64))
+    return 1
+}
+
+function test_watch(): int {
+    let ch: WatchChannel
+    watchInit(&ch, 11 as u64)
+    require(watchBorrow(&ch) == 11 as u64)
+
+    let seen: u64 = 0 as u64
+    require(!watchChanged(&ch, &seen))
+
+    require(watchSend(&ch, 22 as u64))
+    require(watchChanged(&ch, &seen))
+    require(watchBorrow(&ch) == 22 as u64)
+    require(!watchChanged(&ch, &seen))
+
+    watchClose(&ch)
+    require(!watchSend(&ch, 33 as u64))
+    require(watchBorrow(&ch) == 22 as u64)
+    return 1
+}
+
+require(test_oneshot() == 1)
+require(test_mpsc() == 1)
+require(test_broadcast() == 1)
+require(test_watch() == 1)
+print("rill channel tests: OK")

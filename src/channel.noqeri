@@ -1,0 +1,194 @@
+// SPDX-License-Identifier: Apache-2.0
+module rill.channel
+
+// Oneshot: single-producer, single-consumer one-time value channel.
+// state: 0 = empty, 1 = sent, 2 = closed
+record Oneshot {
+    state: u64
+    value: u64
+}
+
+// MpscChannel: bounded multi-producer, single-consumer ring-buffer channel.
+record MpscChannel {
+    head: u64
+    tail: u64
+    cap: usize
+    closed: u64
+    slots: []u64
+}
+
+// BroadcastChannel: bounded multi-consumer broadcast ring-buffer channel.
+record BroadcastChannel {
+    head: u64
+    tail: u64
+    cap: usize
+    closed: u64
+    slots: []u64
+}
+
+// WatchChannel: single-value state-observation channel with version tracking.
+record WatchChannel {
+    version: u64
+    value: u64
+    closed: u64
+}
+
+// ---------------------------------------------------------------------------
+// Oneshot
+// ---------------------------------------------------------------------------
+
+export function oneshotInit(ch: *Oneshot): void {
+    atomic.store(&ch.state, 0 as u64)
+    atomic.store(&ch.value, 0 as u64)
+}
+
+export function oneshotSend(ch: *Oneshot, value: u64): bool {
+    if atomic.load(&ch.state) != 0 as u64 { return false }
+    atomic.store(&ch.value, value)
+    let old: u64 = atomic.compareExchange(&ch.state, 0 as u64, 1 as u64)
+    return old == 0 as u64
+}
+
+export function oneshotTryRecv(ch: *Oneshot, out: *u64): bool {
+    if atomic.load(&ch.state) != 1 as u64 { return false }
+    out[0 as usize] = atomic.load(&ch.value)
+    let old: u64 = atomic.compareExchange(&ch.state, 1 as u64, 2 as u64)
+    return old == 1 as u64
+}
+
+export function oneshotClose(ch: *Oneshot): void {
+    atomic.store(&ch.state, 2 as u64)
+}
+
+export function oneshotIsClosed(ch: *Oneshot): bool {
+    return atomic.load(&ch.state) == 2 as u64
+}
+
+// ---------------------------------------------------------------------------
+// MpscChannel
+// ---------------------------------------------------------------------------
+
+export function mpscInit(ch: *MpscChannel, backing: []u64): void {
+    atomic.store(&ch.head, 0 as u64)
+    atomic.store(&ch.tail, 0 as u64)
+    ch.cap = len(backing)
+    atomic.store(&ch.closed, 0 as u64)
+    ch.slots = backing
+}
+
+export function mpscTrySend(ch: *MpscChannel, value: u64): bool {
+    if ch.cap == 0 as usize { return false }
+    if atomic.load(&ch.closed) != 0 as u64 { return false }
+    let h: u64 = atomic.load(&ch.head)
+    let t: u64 = atomic.load(&ch.tail)
+    if t - h >= ch.cap as u64 { return false }
+    let idx: usize = (t % (ch.cap as u64)) as usize
+    ch.slots[idx] = value
+    atomic.store(&ch.tail, t + 1 as u64)
+    return true
+}
+
+export function mpscTryRecv(ch: *MpscChannel, out: *u64): bool {
+    if ch.cap == 0 as usize { return false }
+    let h: u64 = atomic.load(&ch.head)
+    let t: u64 = atomic.load(&ch.tail)
+    if h >= t { return false }
+    let idx: usize = (h % (ch.cap as u64)) as usize
+    out[0 as usize] = ch.slots[idx]
+    atomic.store(&ch.head, h + 1 as u64)
+    return true
+}
+
+export function mpscLen(ch: *MpscChannel): u64 {
+    let t: u64 = atomic.load(&ch.tail)
+    let h: u64 = atomic.load(&ch.head)
+    if t < h { return 0 as u64 }
+    return t - h
+}
+
+export function mpscClose(ch: *MpscChannel): void {
+    atomic.store(&ch.closed, 1 as u64)
+}
+
+export function mpscIsClosed(ch: *MpscChannel): bool {
+    return atomic.load(&ch.closed) != 0 as u64
+}
+
+// ---------------------------------------------------------------------------
+// BroadcastChannel
+// ---------------------------------------------------------------------------
+
+export function broadcastInit(ch: *BroadcastChannel, backing: []u64): void {
+    atomic.store(&ch.head, 0 as u64)
+    atomic.store(&ch.tail, 0 as u64)
+    ch.cap = len(backing)
+    atomic.store(&ch.closed, 0 as u64)
+    ch.slots = backing
+}
+
+export function broadcastSend(ch: *BroadcastChannel, value: u64): bool {
+    if ch.cap == 0 as usize { return false }
+    if atomic.load(&ch.closed) != 0 as u64 { return false }
+    let h: u64 = atomic.load(&ch.head)
+    let t: u64 = atomic.load(&ch.tail)
+    if t - h >= ch.cap as u64 {
+        atomic.store(&ch.head, t - (ch.cap as u64) + 1 as u64)
+    }
+    let idx: usize = (t % (ch.cap as u64)) as usize
+    ch.slots[idx] = value
+    atomic.store(&ch.tail, t + 1 as u64)
+    return true
+}
+
+export function broadcastTryRecvAt(ch: *BroadcastChannel, cursor: *u64, out: *u64): bool {
+    if ch.cap == 0 as usize { return false }
+    let h: u64 = atomic.load(&ch.head)
+    let t: u64 = atomic.load(&ch.tail)
+    let pos: u64 = cursor[0 as usize]
+    if pos < h { pos = h }
+    if pos >= t {
+        cursor[0 as usize] = pos
+        return false
+    }
+    let idx: usize = (pos % (ch.cap as u64)) as usize
+    out[0 as usize] = ch.slots[idx]
+    cursor[0 as usize] = pos + 1 as u64
+    return true
+}
+
+export function broadcastClose(ch: *BroadcastChannel): void {
+    atomic.store(&ch.closed, 1 as u64)
+}
+
+// ---------------------------------------------------------------------------
+// WatchChannel
+// ---------------------------------------------------------------------------
+
+export function watchInit(ch: *WatchChannel, initial: u64): void {
+    atomic.store(&ch.version, 0 as u64)
+    atomic.store(&ch.value, initial)
+    atomic.store(&ch.closed, 0 as u64)
+}
+
+export function watchSend(ch: *WatchChannel, value: u64): bool {
+    if atomic.load(&ch.closed) != 0 as u64 { return false }
+    atomic.store(&ch.value, value)
+    let v: u64 = atomic.load(&ch.version)
+    atomic.store(&ch.version, v + 1 as u64)
+    return true
+}
+
+export function watchChanged(ch: *WatchChannel, seenVersion: *u64): bool {
+    let cur: u64 = atomic.load(&ch.version)
+    if cur == seenVersion[0 as usize] { return false }
+    seenVersion[0 as usize] = cur
+    return true
+}
+
+export function watchBorrow(ch: *WatchChannel): u64 {
+    return atomic.load(&ch.value)
+}
+
+export function watchClose(ch: *WatchChannel): void {
+    atomic.store(&ch.closed, 1 as u64)
+}

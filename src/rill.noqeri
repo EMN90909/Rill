@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: Apache-2.0
+module rill
+
+import "task.noqeri"
+import "runtime.noqeri"
+import "sync.noqeri"
+import "channel.noqeri"
+import "time.noqeri"
+import "io.noqeri"
+
+export function rillVersion(): u64 {
+    return 1 as u64
+}

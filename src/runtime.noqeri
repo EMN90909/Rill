@@ -1,0 +1,151 @@
+// SPDX-License-Identifier: Apache-2.0
+module rill.runtime
+
+import "./task.noqeri"
+
+record ReadyQueue {
+    head: u64
+    tail: u64
+    cap: usize
+    slots: []u64
+}
+
+record Runtime {
+    workerCount: usize
+    maxTasks: usize
+    activeTasks: u64
+    completedTasks: u64
+    ticks: u64
+    shutdown: u64
+    ready: ReadyQueue
+}
+
+function readyQueueInit(q: *ReadyQueue, slots: []u64, cap: usize): void {
+    atomic.store(&q.head, 0 as u64)
+    atomic.store(&q.tail, 0 as u64)
+    q.cap = cap
+    q.slots = slots
+}
+
+function readyQueuePush(q: *ReadyQueue, val: u64): bool {
+    let cap64: u64 = q.cap as u64
+    if cap64 == 0 as u64 {
+        return false
+    }
+    let tail: u64 = atomic.load(&q.tail)
+    let head: u64 = atomic.load(&q.head)
+    if tail - head >= cap64 {
+        return false
+    }
+    let idx: usize = (tail % cap64) as usize
+    q.slots[idx] = val
+    atomic.fence()
+    atomic.store(&q.tail, tail + 1 as u64)
+    return true
+}
+
+function readyQueuePop(q: *ReadyQueue, out: *u64): bool {
+    let cap64: u64 = q.cap as u64
+    if cap64 == 0 as u64 {
+        return false
+    }
+    let head: u64 = atomic.load(&q.head)
+    let tail: u64 = atomic.load(&q.tail)
+    if head >= tail {
+        return false
+    }
+    let idx: usize = (head % cap64) as usize
+    *out = q.slots[idx]
+    atomic.fence()
+    atomic.store(&q.head, head + 1 as u64)
+    return true
+}
+
+export function runtimeInit(rt: *Runtime, workerCount: usize, maxTasks: usize, readySlots: []u64, readyCap: usize): void {
+    rt.workerCount = workerCount
+    rt.maxTasks = maxTasks
+    atomic.store(&rt.activeTasks, 0 as u64)
+    atomic.store(&rt.completedTasks, 0 as u64)
+    atomic.store(&rt.ticks, 0 as u64)
+    atomic.store(&rt.shutdown, 0 as u64)
+    readyQueueInit(&rt.ready, readySlots, readyCap)
+}
+
+export function runtimeSpawn(rt: *Runtime, slot: *TaskSlot, slotIndex: usize, id: u64, pollFnId: u64, ctx: u64, priority: u64): JoinHandle {
+    taskInit(slot, id, pollFnId, ctx, priority)
+    let active: u64 = atomic.load(&rt.activeTasks)
+    while atomic.compareExchange(&rt.activeTasks, active, active + 1 as u64) != active {
+        active = atomic.load(&rt.activeTasks)
+    }
+    readyQueuePush(&rt.ready, slotIndex as u64)
+    let handle: JoinHandle
+    handle.taskId = id
+    handle.slotIndex = slotIndex
+    atomic.store(&handle.done, 0 as u64)
+    atomic.store(&handle.result, 0 as u64)
+    return handle
+}
+
+export function runtimeYieldNow(rt: *Runtime, slot: *TaskSlot, slotIndex: usize): bool {
+    if atomic.load(&rt.shutdown) != 0 as u64 {
+        return false
+    }
+    atomic.store(&slot.state, 1 as u64)
+    return readyQueuePush(&rt.ready, slotIndex as u64)
+}
+
+export function runtimeTick(rt: *Runtime): bool {
+    if atomic.load(&rt.shutdown) != 0 as u64 {
+        return false
+    }
+    let slotIdx: u64 = 0 as u64
+    if !readyQueuePop(&rt.ready, &slotIdx) {
+        return false
+    }
+    let t: u64 = atomic.load(&rt.ticks)
+    while atomic.compareExchange(&rt.ticks, t, t + 1 as u64) != t {
+        t = atomic.load(&rt.ticks)
+    }
+    return true
+}
+
+export function runtimeDrive(rt: *Runtime, maxTicks: usize): usize {
+    let executed: usize = 0 as usize
+    while executed < maxTicks {
+        if !runtimeTick(rt) {
+            return executed
+        }
+        executed = executed + 1 as usize
+    }
+    return executed
+}
+
+export function runtimeBlockOn(rt: *Runtime, handle: *JoinHandle, maxTicks: usize): u64 {
+    let step: usize = 0 as usize
+    while step < maxTicks {
+        if joinHandleReady(handle) {
+            return joinHandleResult(handle)
+        }
+        if !runtimeTick(rt) {
+            return joinHandleResult(handle)
+        }
+        step = step + 1 as usize
+    }
+    return joinHandleResult(handle)
+}
+
+export function runtimeShutdown(rt: *Runtime): void {
+    atomic.store(&rt.shutdown, 1 as u64)
+}
+
+export function runtimeIsShutdown(rt: *Runtime): bool {
+    return atomic.load(&rt.shutdown) != 0 as u64
+}
+
+export function runtimeActiveTasks(rt: *Runtime): u64 {
+    return atomic.load(&rt.activeTasks)
+}
+
+export function runtimeCompletedTasks(rt: *Runtime): u64 {
+    return atomic.load(&rt.completedTasks)
+}

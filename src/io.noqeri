@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: Apache-2.0
+module rill.io
+
+
+record Reactor {
+    registered: u64
+    readyMask: u64
+    pollCount: u64
+}
+
+record AsyncStream {
+    fd: u64
+    interest: u64
+    ready: u64
+    closed: u64
+    bytesRead: u64
+    bytesWritten: u64
+}
+
+export function reactorInit(r: *Reactor): void {
+    r.registered = 0 as u64
+    r.readyMask = 0 as u64
+    r.pollCount = 0 as u64
+}
+
+export function reactorRegister(r: *Reactor, stream: *AsyncStream, interest: u64): bool {
+    if stream.closed != 0 as u64 { return false }
+    if stream.interest == 0 as u64 {
+        r.registered = r.registered + 1 as u64
+    }
+    stream.interest = interest
+    return true
+}
+
+export function reactorDeregister(r: *Reactor, stream: *AsyncStream): bool {
+    if stream.interest == 0 as u64 { return false }
+    stream.interest = 0 as u64
+    stream.ready = 0 as u64
+    if r.registered > 0 as u64 {
+        r.registered = r.registered - 1 as u64
+    }
+    return true
+}
+
+export function reactorPoll(r: *Reactor, readyMask: u64): u64 {
+    r.pollCount = r.pollCount + 1 as u64
+    r.readyMask = readyMask
+    return r.readyMask
+}
+
+export function streamInit(s: *AsyncStream, fd: u64): void {
+    s.fd = fd
+    s.interest = 0 as u64
+    s.ready = 0 as u64
+    s.closed = 0 as u64
+    s.bytesRead = 0 as u64
+    s.bytesWritten = 0 as u64
+}
+
+export function streamPollRead(s: *AsyncStream, bytes: u64): bool {
+    if s.closed != 0 as u64 { return false }
+    if (s.ready & (1 as u64)) == 0 as u64 { return false }
+    s.bytesRead = s.bytesRead + bytes
+    return true
+}
+
+export function streamPollWrite(s: *AsyncStream, bytes: u64): bool {
+    if s.closed != 0 as u64 { return false }
+    if (s.ready & (2 as u64)) == 0 as u64 { return false }
+    s.bytesWritten = s.bytesWritten + bytes
+    return true
+}
+
+export function streamClose(s: *AsyncStream): void {
+    s.closed = 1 as u64
+    s.interest = 0 as u64
+    s.ready = 0 as u64
+}

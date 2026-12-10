@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: Apache-2.0
+import "../src/time.noqeri"
+import "../src/io.noqeri"
+
+function require(ok: bool): void {
+    if !ok { let invalid: *u8 = 0 as *u8 print(invalid[0]) }
+}
+
+function test_time(): int {
+    let entries: [u64; 24]
+    let wheel: TimerWheel
+    timerWheelInit(&wheel, 100 as u64, slice(&entries[0 as usize], 24 as usize))
+    require(wheel.nowMs == 100 as u64)
+    require(wheel.cap == 8 as usize)
+    require(wheel.count == 0 as usize)
+
+    require(timerSchedule(&wheel, 50 as u64, 10 as u64))
+    require(timerSchedule(&wheel, 120 as u64, 20 as u64))
+    require(wheel.count == 2 as usize)
+
+    let taskId: u64 = 0 as u64
+    require(!timerPoll(&wheel, &taskId))
+
+    require(timerAdvance(&wheel, 50 as u64) == 150 as u64)
+    require(timerPoll(&wheel, &taskId))
+    require(taskId == 10 as u64)
+    require(wheel.count == 1 as usize)
+    require(!timerPoll(&wheel, &taskId))
+
+    require(timerAdvance(&wheel, 70 as u64) == 220 as u64)
+    require(timerPoll(&wheel, &taskId))
+    require(taskId == 20 as u64)
+    require(wheel.count == 0 as usize)
+
+    let iv: Interval
+    intervalInit(&iv, 100 as u64, 25 as u64)
+    require(!intervalPollTick(&iv, 120 as u64))
+    require(intervalPollTick(&iv, 125 as u64))
+    require(iv.nextTickMs == 150 as u64)
+    require(!intervalPollTick(&iv, 149 as u64))
+    require(intervalPollTick(&iv, 150 as u64))
+
+    require(!timeoutExpired(200 as u64, 199 as u64))
+    require(timeoutExpired(200 as u64, 200 as u64))
+    require(timeoutExpired(200 as u64, 250 as u64))
+    return 1
+}
+
+function test_io(): int {
+    let r: Reactor
+    reactorInit(&r)
+    require(r.registered == 0 as u64)
+    require(r.pollCount == 0 as u64)
+
+    let s: AsyncStream
+    streamInit(&s, 42 as u64)
+    require(s.fd == 42 as u64)
+    require(s.closed == 0 as u64)
+
+    require(reactorRegister(&r, &s, (1 as u64) | (2 as u64)))
+    require(r.registered == 1 as u64)
+    require(s.interest == ((1 as u64) | (2 as u64)))
+
+    let mask: u64 = reactorPoll(&r, 1 as u64)
+    require(mask == (1 as u64))
+    require(r.pollCount == 1 as u64)
+
+    require(!streamPollRead(&s, 16 as u64))
+    s.ready = mask
+    require(streamPollRead(&s, 16 as u64))
+    require(s.bytesRead == 16 as u64)
+    require(!streamPollWrite(&s, 8 as u64))
+
+    s.ready = (1 as u64) | (2 as u64)
+    require(streamPollWrite(&s, 8 as u64))
+    require(s.bytesWritten == 8 as u64)
+
+    require(reactorDeregister(&r, &s))
+    require(r.registered == 0 as u64)
+    require(!reactorDeregister(&r, &s))
+
+    streamClose(&s)
+    require(s.closed == 1 as u64)
+    require(!reactorRegister(&r, &s, 1 as u64))
+    require(!streamPollRead(&s, 4 as u64))
+    require(!streamPollWrite(&s, 4 as u64))
+    return 1
+}
+
+require(test_time() == 1)
+require(test_io() == 1)
+print("rill io & time tests: OK")

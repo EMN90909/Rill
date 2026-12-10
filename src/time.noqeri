@@ -1,0 +1,91 @@
+// SPDX-License-Identifier: Apache-2.0
+module rill.time
+
+record TimerEntry {
+    deadlineMs: u64
+    taskId: u64
+    active: u64
+}
+
+record TimerWheel {
+    nowMs: u64
+    count: usize
+    cap: usize
+    entries: []u64
+}
+
+record Interval {
+    periodMs: u64
+    nextTickMs: u64
+}
+
+export function timerWheelInit(wheel: *TimerWheel, nowMs: u64, entries: []u64): void {
+    wheel.nowMs = nowMs
+    wheel.count = 0 as usize
+    wheel.cap = len(entries) / 3 as usize
+    wheel.entries = entries
+    let i: usize = 0 as usize
+    while i < wheel.cap {
+        let base: usize = i * 3 as usize
+        wheel.entries[base + 0 as usize] = 0 as u64
+        wheel.entries[base + 1 as usize] = 0 as u64
+        wheel.entries[base + 2 as usize] = 0 as u64
+        i = i + 1 as usize
+    }
+}
+
+export function timerSchedule(wheel: *TimerWheel, delayMs: u64, taskId: u64): bool {
+    let i: usize = 0 as usize
+    while i < wheel.cap {
+        let base: usize = i * 3 as usize
+        if wheel.entries[base + 2 as usize] == 0 as u64 {
+            wheel.entries[base + 0 as usize] = wheel.nowMs + delayMs
+            wheel.entries[base + 1 as usize] = taskId
+            wheel.entries[base + 2 as usize] = 1 as u64
+            wheel.count = wheel.count + 1 as usize
+            return true
+        }
+        i = i + 1 as usize
+    }
+    return false
+}
+
+export function timerAdvance(wheel: *TimerWheel, deltaMs: u64): u64 {
+    wheel.nowMs = wheel.nowMs + deltaMs
+    return wheel.nowMs
+}
+
+export function timerPoll(wheel: *TimerWheel, outTaskId: *u64): bool {
+    let i: usize = 0 as usize
+    while i < wheel.cap {
+        let base: usize = i * 3 as usize
+        if wheel.entries[base + 2 as usize] != 0 as u64 {
+            if wheel.entries[base + 0 as usize] <= wheel.nowMs {
+                *outTaskId = wheel.entries[base + 1 as usize]
+                wheel.entries[base + 2 as usize] = 0 as u64
+                wheel.count = wheel.count - 1 as usize
+                return true
+            }
+        }
+        i = i + 1 as usize
+    }
+    return false
+}
+
+export function intervalInit(interval: *Interval, startMs: u64, periodMs: u64): void {
+    interval.periodMs = periodMs
+    interval.nextTickMs = startMs + periodMs
+}
+
+export function intervalPollTick(interval: *Interval, nowMs: u64): bool {
+    if interval.periodMs == 0 as u64 { return false }
+    if nowMs >= interval.nextTickMs {
+        interval.nextTickMs = interval.nextTickMs + interval.periodMs
+        return true
+    }
+    return false
+}
+
+export function timeoutExpired(deadlineMs: u64, nowMs: u64): bool {
+    return nowMs >= deadlineMs
+}

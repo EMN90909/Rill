@@ -1,0 +1,162 @@
+// SPDX-License-Identifier: Apache-2.0
+module rill.sync.tests
+
+import "../src/sync.noqeri"
+
+function require(cond: bool): void {
+    if !cond {
+        let invalid: *u8 = 0 as *u8
+        print(invalid[0])
+    }
+}
+
+function testAsyncMutex(): void {
+    let m: AsyncMutex
+    asyncMutexInit(&m)
+    require(!asyncMutexIsLocked(&m))
+    require(asyncMutexWaiters(&m) == 0 as u64)
+
+    require(asyncMutexTryLock(&m))
+    require(asyncMutexIsLocked(&m))
+    require(!asyncMutexTryLock(&m))
+
+    require(!asyncMutexPollLock(&m))
+    require(asyncMutexWaiters(&m) == 1 as u64)
+
+    asyncMutexUnlock(&m)
+    require(!asyncMutexIsLocked(&m))
+    require(asyncMutexWaiters(&m) == 0 as u64)
+    require(asyncMutexPollLock(&m))
+    asyncMutexUnlock(&m)
+}
+
+function testAsyncRwLock(): void {
+    let rw: AsyncRwLock
+    asyncRwLockInit(&rw)
+    require(asyncRwLockReaderCount(&rw) == 0 as u64)
+    require(!asyncRwLockIsWriteLocked(&rw))
+
+    require(asyncRwLockTryRead(&rw))
+    require(asyncRwLockTryRead(&rw))
+    require(asyncRwLockReaderCount(&rw) == 2 as u64)
+    require(!asyncRwLockTryWrite(&rw))
+    require(!asyncRwLockPollWrite(&rw))
+
+    asyncRwLockReleaseRead(&rw)
+    asyncRwLockReleaseRead(&rw)
+    require(asyncRwLockReaderCount(&rw) == 0 as u64)
+
+    require(asyncRwLockTryWrite(&rw))
+    require(asyncRwLockIsWriteLocked(&rw))
+    require(!asyncRwLockTryRead(&rw))
+    require(!asyncRwLockPollRead(&rw))
+    require(!asyncRwLockTryWrite(&rw))
+
+    asyncRwLockReleaseWrite(&rw)
+    require(!asyncRwLockIsWriteLocked(&rw))
+    require(asyncRwLockTryRead(&rw))
+    asyncRwLockReleaseRead(&rw)
+}
+
+function testAsyncSemaphore(): void {
+    let sem: AsyncSemaphore
+    asyncSemaphoreInit(&sem, 2 as u64, 3 as u64)
+    require(asyncSemaphoreAvailable(&sem) == 2 as u64)
+
+    require(asyncSemaphoreTryAcquire(&sem))
+    require(asyncSemaphorePollAcquire(&sem))
+    require(asyncSemaphoreAvailable(&sem) == 0 as u64)
+
+    require(!asyncSemaphoreTryAcquire(&sem))
+    require(!asyncSemaphorePollAcquire(&sem))
+
+    asyncSemaphoreRelease(&sem)
+    require(asyncSemaphoreAvailable(&sem) == 1 as u64)
+    asyncSemaphoreRelease(&sem)
+    asyncSemaphoreRelease(&sem)
+    require(asyncSemaphoreAvailable(&sem) == 3 as u64)
+
+    // Releasing beyond maxPermits is capped
+    asyncSemaphoreRelease(&sem)
+    require(asyncSemaphoreAvailable(&sem) == 3 as u64)
+}
+
+function testNotify(): void {
+    let n: Notify
+    notifyInit(&n)
+
+    require(!pollNotified(&n))
+    notifyOne(&n)
+    require(pollNotified(&n))
+    require(!pollNotified(&n))
+
+    // Register waiters then notifyAll
+    require(!pollNotified(&n))
+    require(!pollNotified(&n))
+    notifyAll(&n)
+    require(pollNotified(&n))
+    require(pollNotified(&n))
+    require(!pollNotified(&n))
+}
+
+function testAsyncBarrier(): void {
+    let b: AsyncBarrier
+    asyncBarrierInit(&b, 3 as u64)
+    let gen0: u64 = asyncBarrierGeneration(&b)
+    require(gen0 == 0 as u64)
+
+    require(!barrierWaitPoll(&b, gen0))
+    require(!barrierWaitPoll(&b, gen0))
+    require(barrierWaitPoll(&b, gen0))
+
+    let gen1: u64 = asyncBarrierGeneration(&b)
+    require(gen1 == 1 as u64)
+    // Polling with old generation returns true immediately
+    require(barrierWaitPoll(&b, gen0))
+}
+
+function testOnceCell(): void {
+    let cell: OnceCell
+    onceCellInit(&cell)
+    require(!onceCellIsReady(&cell))
+
+    let out: u64 = 0 as u64
+    require(!onceCellGet(&cell, &out))
+
+    require(onceCellSet(&cell, 42 as u64))
+    require(!onceCellSet(&cell, 99 as u64))
+    require(onceCellIsReady(&cell))
+    require(onceCellGet(&cell, &out))
+    require(out == 42 as u64)
+}
+
+function testCancellationToken(): void {
+    let parent: CancellationToken
+    let child: CancellationToken
+    cancellationTokenInit(&parent, 0 as *CancellationToken)
+    cancellationTokenInit(&child, &parent)
+
+    require(!isCancelled(&parent))
+    require(!isCancelled(&child))
+
+    cancel(&parent)
+    require(isCancelled(&parent))
+    require(isCancelled(&child))
+
+    let standalone: CancellationToken
+    cancellationTokenInit(&standalone, 0 as *CancellationToken)
+    require(!isCancelled(&standalone))
+    cancel(&standalone)
+    require(isCancelled(&standalone))
+}
+
+export function main(): void {
+    testAsyncMutex()
+    testAsyncRwLock()
+    testAsyncSemaphore()
+    testNotify()
+    testAsyncBarrier()
+    testOnceCell()
+    testCancellationToken()
+    print("rill sync tests: OK")
+}

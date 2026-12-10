@@ -1,0 +1,373 @@
+// SPDX-License-Identifier: Apache-2.0
+module rill.sync
+
+// Async Synchronization Primitives for Rill
+
+// ---------------------------------------------------------------------------
+// Records
+// ---------------------------------------------------------------------------
+
+record AsyncMutex {
+    state: u64      // 0 = unlocked, 1 = locked
+    waiters: u64    // bitmask / count of waiting tasks
+}
+
+record AsyncRwLock {
+    state: u64      // 0 = unlocked, >0 = reader count, 0xFFFFFFFF = writer locked
+    waiters: u64    // waiting task count / bitmask
+}
+
+record AsyncSemaphore {
+    permits: u64
+    maxPermits: u64
+    waiters: u64
+}
+
+record Notify {
+    notified: u64
+    waiters: u64
+}
+
+record AsyncBarrier {
+    target: u64
+    arrived: u64
+    generation: u64
+}
+
+record OnceCell {
+    state: u64      // 0 = uninit, 1 = initing, 2 = ready
+    value: u64
+}
+
+record CancellationToken {
+    cancelled: u64
+    parentCancelled: *u64
+}
+
+// ---------------------------------------------------------------------------
+// Constants
+// ---------------------------------------------------------------------------
+
+export function mutexUnlocked(): u64 { return 0 as u64 }
+export function mutexLocked(): u64 { return 1 as u64 }
+
+export function rwUnlocked(): u64 { return 0 as u64 }
+export function rwWriterState(): u64 { return 4294967295 as u64 } // 0xFFFFFFFF
+
+export function onceUninit(): u64 { return 0 as u64 }
+export function onceIniting(): u64 { return 1 as u64 }
+export function onceReady(): u64 { return 2 as u64 }
+
+// ---------------------------------------------------------------------------
+// AsyncMutex
+// ---------------------------------------------------------------------------
+
+export function asyncMutexInit(m: *AsyncMutex): void {
+    atomic.store(&m.state, mutexUnlocked())
+    atomic.store(&m.waiters, 0 as u64)
+}
+
+export function asyncMutexTryLock(m: *AsyncMutex): bool {
+    let old: u64 = atomic.compareExchange(&m.state, mutexUnlocked(), mutexLocked())
+    return old == mutexUnlocked()
+}
+
+export function asyncMutexPollLock(m: *AsyncMutex): bool {
+    if asyncMutexTryLock(m) {
+        return true
+    }
+    let w: u64 = atomic.load(&m.waiters)
+    while atomic.compareExchange(&m.waiters, w, w + 1 as u64) != w {
+        w = atomic.load(&m.waiters)
+    }
+    return false
+}
+
+export function asyncMutexUnlock(m: *AsyncMutex): void {
+    atomic.store(&m.state, mutexUnlocked())
+    let w: u64 = atomic.load(&m.waiters)
+    if w > 0 as u64 {
+        while w > 0 as u64 {
+            let obs: u64 = atomic.compareExchange(&m.waiters, w, w - 1 as u64)
+            if obs == w { return }
+            w = obs
+        }
+    }
+}
+
+export function asyncMutexIsLocked(m: *AsyncMutex): bool {
+    return atomic.load(&m.state) != mutexUnlocked()
+}
+
+export function asyncMutexWaiters(m: *AsyncMutex): u64 {
+    return atomic.load(&m.waiters)
+}
+
+// ---------------------------------------------------------------------------
+// AsyncRwLock
+// ---------------------------------------------------------------------------
+
+export function asyncRwLockInit(rw: *AsyncRwLock): void {
+    atomic.store(&rw.state, rwUnlocked())
+    atomic.store(&rw.waiters, 0 as u64)
+}
+
+export function asyncRwLockTryRead(rw: *AsyncRwLock): bool {
+    let cur: u64 = atomic.load(&rw.state)
+    while cur != rwWriterState() {
+        let obs: u64 = atomic.compareExchange(&rw.state, cur, cur + 1 as u64)
+        if obs == cur { return true }
+        cur = obs
+    }
+    return false
+}
+
+export function asyncRwLockPollRead(rw: *AsyncRwLock): bool {
+    if asyncRwLockTryRead(rw) {
+        return true
+    }
+    let w: u64 = atomic.load(&rw.waiters)
+    while atomic.compareExchange(&rw.waiters, w, w + 1 as u64) != w {
+        w = atomic.load(&rw.waiters)
+    }
+    return false
+}
+
+export function asyncRwLockReleaseRead(rw: *AsyncRwLock): void {
+    let cur: u64 = atomic.load(&rw.state)
+    while cur > 0 as u64 && cur != rwWriterState() {
+        let obs: u64 = atomic.compareExchange(&rw.state, cur, cur - 1 as u64)
+        if obs == cur { return }
+        cur = obs
+    }
+}
+
+export function asyncRwLockTryWrite(rw: *AsyncRwLock): bool {
+    let old: u64 = atomic.compareExchange(&rw.state, rwUnlocked(), rwWriterState())
+    return old == rwUnlocked()
+}
+
+export function asyncRwLockPollWrite(rw: *AsyncRwLock): bool {
+    if asyncRwLockTryWrite(rw) {
+        return true
+    }
+    let w: u64 = atomic.load(&rw.waiters)
+    while atomic.compareExchange(&rw.waiters, w, w + 1 as u64) != w {
+        w = atomic.load(&rw.waiters)
+    }
+    return false
+}
+
+export function asyncRwLockReleaseWrite(rw: *AsyncRwLock): void {
+    atomic.store(&rw.state, rwUnlocked())
+    let w: u64 = atomic.load(&rw.waiters)
+    if w > 0 as u64 {
+        atomic.store(&rw.waiters, 0 as u64)
+    }
+}
+
+export function asyncRwLockReaderCount(rw: *AsyncRwLock): u64 {
+    let cur: u64 = atomic.load(&rw.state)
+    if cur == rwWriterState() { return 0 as u64 }
+    return cur
+}
+
+export function asyncRwLockIsWriteLocked(rw: *AsyncRwLock): bool {
+    return atomic.load(&rw.state) == rwWriterState()
+}
+
+// ---------------------------------------------------------------------------
+// AsyncSemaphore
+// ---------------------------------------------------------------------------
+
+export function asyncSemaphoreInit(sem: *AsyncSemaphore, permits: u64, maxPermits: u64): void {
+    let initial: u64 = permits
+    if initial > maxPermits {
+        initial = maxPermits
+    }
+    atomic.store(&sem.permits, initial)
+    atomic.store(&sem.maxPermits, maxPermits)
+    atomic.store(&sem.waiters, 0 as u64)
+}
+
+export function asyncSemaphoreTryAcquire(sem: *AsyncSemaphore): bool {
+    let cur: u64 = atomic.load(&sem.permits)
+    while cur > 0 as u64 {
+        let obs: u64 = atomic.compareExchange(&sem.permits, cur, cur - 1 as u64)
+        if obs == cur { return true }
+        cur = obs
+    }
+    return false
+}
+
+export function asyncSemaphorePollAcquire(sem: *AsyncSemaphore): bool {
+    if asyncSemaphoreTryAcquire(sem) {
+        return true
+    }
+    let w: u64 = atomic.load(&sem.waiters)
+    while atomic.compareExchange(&sem.waiters, w, w + 1 as u64) != w {
+        w = atomic.load(&sem.waiters)
+    }
+    return false
+}
+
+export function asyncSemaphoreRelease(sem: *AsyncSemaphore): void {
+    let maxP: u64 = atomic.load(&sem.maxPermits)
+    let cur: u64 = atomic.load(&sem.permits)
+    while cur < maxP {
+        let obs: u64 = atomic.compareExchange(&sem.permits, cur, cur + 1 as u64)
+        if obs == cur {
+            let w: u64 = atomic.load(&sem.waiters)
+            if w > 0 as u64 {
+                while w > 0 as u64 {
+                    let wObs: u64 = atomic.compareExchange(&sem.waiters, w, w - 1 as u64)
+                    if wObs == w { return }
+                    w = wObs
+                }
+            }
+            return
+        }
+        cur = obs
+    }
+}
+
+export function asyncSemaphoreAvailable(sem: *AsyncSemaphore): u64 {
+    return atomic.load(&sem.permits)
+}
+
+// ---------------------------------------------------------------------------
+// Notify
+// ---------------------------------------------------------------------------
+
+export function notifyInit(n: *Notify): void {
+    atomic.store(&n.notified, 0 as u64)
+    atomic.store(&n.waiters, 0 as u64)
+}
+
+export function notifyOne(n: *Notify): void {
+    let cur: u64 = atomic.load(&n.notified)
+    while atomic.compareExchange(&n.notified, cur, cur + 1 as u64) != cur {
+        cur = atomic.load(&n.notified)
+    }
+}
+
+export function notifyAll(n: *Notify): void {
+    let w: u64 = atomic.load(&n.waiters)
+    let count: u64 = w
+    if count == 0 as u64 {
+        count = 1 as u64
+    }
+    atomic.store(&n.notified, count)
+    atomic.store(&n.waiters, 0 as u64)
+}
+
+export function pollNotified(n: *Notify): bool {
+    let cur: u64 = atomic.load(&n.notified)
+    while cur > 0 as u64 {
+        let obs: u64 = atomic.compareExchange(&n.notified, cur, cur - 1 as u64)
+        if obs == cur { return true }
+        cur = obs
+    }
+    let w: u64 = atomic.load(&n.waiters)
+    while atomic.compareExchange(&n.waiters, w, w + 1 as u64) != w {
+        w = atomic.load(&n.waiters)
+    }
+    return false
+}
+
+// ---------------------------------------------------------------------------
+// AsyncBarrier
+// ---------------------------------------------------------------------------
+
+export function asyncBarrierInit(b: *AsyncBarrier, target: u64): void {
+    atomic.store(&b.target, target)
+    atomic.store(&b.arrived, 0 as u64)
+    atomic.store(&b.generation, 0 as u64)
+}
+
+// Returns true when this arrival completes the barrier (or generation advanced).
+// Callers polling after arrival can check whether generation != localGen.
+export function barrierWaitPoll(b: *AsyncBarrier, localGen: u64): bool {
+    let gen: u64 = atomic.load(&b.generation)
+    if gen != localGen {
+        return true
+    }
+    let t: u64 = atomic.load(&b.target)
+    if t == 0 as u64 {
+        return true
+    }
+    let cur: u64 = atomic.load(&b.arrived)
+    while atomic.compareExchange(&b.arrived, cur, cur + 1 as u64) != cur {
+        cur = atomic.load(&b.arrived)
+    }
+    let next: u64 = cur + 1 as u64
+    if next >= t {
+        atomic.store(&b.arrived, 0 as u64)
+        let g: u64 = atomic.load(&b.generation)
+        atomic.store(&b.generation, g + 1 as u64)
+        return true
+    }
+    return false
+}
+
+export function asyncBarrierGeneration(b: *AsyncBarrier): u64 {
+    return atomic.load(&b.generation)
+}
+
+// ---------------------------------------------------------------------------
+// OnceCell
+// ---------------------------------------------------------------------------
+
+export function onceCellInit(cell: *OnceCell): void {
+    atomic.store(&cell.state, onceUninit())
+    atomic.store(&cell.value, 0 as u64)
+}
+
+export function onceCellSet(cell: *OnceCell, val: u64): bool {
+    let old: u64 = atomic.compareExchange(&cell.state, onceUninit(), onceIniting())
+    if old != onceUninit() {
+        return false
+    }
+    atomic.store(&cell.value, val)
+    atomic.store(&cell.state, onceReady())
+    return true
+}
+
+export function onceCellGet(cell: *OnceCell, outVal: *u64): bool {
+    if atomic.load(&cell.state) != onceReady() {
+        return false
+    }
+    *outVal = atomic.load(&cell.value)
+    return true
+}
+
+export function onceCellIsReady(cell: *OnceCell): bool {
+    return atomic.load(&cell.state) == onceReady()
+}
+
+// ---------------------------------------------------------------------------
+// CancellationToken
+// ---------------------------------------------------------------------------
+
+export function cancellationTokenInit(tok: *CancellationToken, parent: *CancellationToken): void {
+    atomic.store(&tok.cancelled, 0 as u64)
+    if parent != 0 as *CancellationToken {
+        tok.parentCancelled = &parent.cancelled
+    } else {
+        tok.parentCancelled = 0 as *u64
+    }
+}
+
+export function cancel(tok: *CancellationToken): void {
+    atomic.store(&tok.cancelled, 1 as u64)
+}
+
+export function isCancelled(tok: *CancellationToken): bool {
+    if atomic.load(&tok.cancelled) != 0 as u64 {
+        return true
+    }
+    if tok.parentCancelled != 0 as *u64 {
+        return atomic.load(tok.parentCancelled) != 0 as u64
+    }
+    return false
+}
