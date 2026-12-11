@@ -8,7 +8,7 @@ import "../src/time.noqeri"
 import "../src/sync.noqeri"
 import "../../noqeri-json/src/json.noqeri"
 
-function main(): i32 {
+function run_async_pipeline(): i32 {
     let rt: Runtime
     let readySlots: [16]u64
     runtimeInit(&rt, 1 as usize, 16 as usize, readySlots, 16 as usize)
@@ -27,7 +27,8 @@ function main(): i32 {
     cancellationTokenInit(&token, &parent)
 
     let slot: TaskSlot
-    let handle: JoinHandle = runtimeSpawn(&rt, &slot, 0 as usize, 1 as u64, 1 as u64, 0 as u64, 0 as u64)
+    let handle: JoinHandle
+    runtimeSpawn(&rt, &slot, 0 as usize, 1 as u64, 1 as u64, 0 as u64, 0 as u64, &handle)
 
     // Schedule a timer and advance
     timerSchedule(&wheel, 50 as u64, 1 as u64)
@@ -51,3 +52,10 @@ function main(): i32 {
     runtimeShutdown(&rt)
     return 0
 }
+
+let rc: i32 = run_async_pipeline()
+if rc != 0 {
+    let invalid: *u8 = 0 as *u8
+    print(invalid[0])
+}
+print("rill async pipeline example: OK")

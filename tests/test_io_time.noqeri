@@ -87,6 +87,132 @@ function test_io(): int {
     return 1
 }
 
+function test_timer_bitmask6(): int {
+    require(timerBitmaskLevels() == 6 as usize)
+    require(timerBitmaskLevelForDelay(0 as u64) == 0 as usize)
+    require(timerBitmaskLevelForDelay(63 as u64) == 0 as usize)
+    require(timerBitmaskLevelForDelay(64 as u64) == 1 as usize)
+    require(timerBitmaskLevelForDelay(4096 as u64) == 2 as usize)
+    require(timerBitmaskLevelForDelay(262144 as u64) == 3 as usize)
+    require(timerBitmaskLevelForDelay(16777216 as u64) == 4 as usize)
+    require(timerBitmaskLevelForDelay(1073741824 as u64) == 5 as usize)
+
+    require(timerBitmaskSlotForDeadline(130 as u64, 0 as usize) == 2 as usize)
+    require(timerBitmaskSlotForDeadline(130 as u64, 1 as usize) == 2 as usize)
+
+    let bm: TimerBitmask6
+    timerBitmaskInit(&bm)
+    require(bm.totalMarked == 0 as u64)
+    require(timerBitmaskEarliestLevel(&bm) == -1 as isize)
+
+    require(timerBitmaskSet(&bm, 3 as usize, 19 as usize))
+    require(timerBitmaskSet(&bm, 1 as usize, 5 as usize))
+    require(timerBitmaskSet(&bm, 1 as usize, 42 as usize))
+    require(bm.totalMarked == 3 as u64)
+    require(timerBitmaskTest(&bm, 1 as usize, 5 as usize))
+    require(timerBitmaskTest(&bm, 1 as usize, 42 as usize))
+    require(!timerBitmaskTest(&bm, 1 as usize, 6 as usize))
+    require(timerBitmaskEarliestLevel(&bm) == 1 as isize)
+
+    require(timerBitmaskNextSlot(&bm, 1 as usize, 0 as usize) == 5 as isize)
+    require(timerBitmaskNextSlot(&bm, 1 as usize, 6 as usize) == 42 as isize)
+    require(timerBitmaskNextSlot(&bm, 1 as usize, 50 as usize) == 5 as isize)
+
+    require(timerBitmaskClear(&bm, 1 as usize, 5 as usize))
+    require(timerBitmaskClear(&bm, 1 as usize, 42 as usize))
+    require(timerBitmaskEarliestLevel(&bm) == 3 as isize)
+    require(timerBitmaskClear(&bm, 3 as usize, 19 as usize))
+    require(bm.totalMarked == 0 as u64)
+    require(timerBitmaskEarliestLevel(&bm) == -1 as isize)
+    return 1
+}
+
+function test_zero_copy_buf(): int {
+    let backing: [u8; 32]
+    let refs: u64 = 0 as u64
+    let buf: ZeroCopyBuf
+    require(zeroCopyBufInit(&buf, slice(&backing[0 as usize], 32 as usize), &refs))
+    require(zeroCopyBufRefCount(&buf) == 1 as u64)
+    require(zeroCopyBufLen(&buf) == 0 as usize)
+    require(zeroCopyBufCap(&buf) == 32 as usize)
+    require(zeroCopyBufWritableLen(&buf) == 32 as usize)
+    require(!zeroCopyBufIsFrozen(&buf))
+
+    let frame: [u8; 12] = [71 as u8, 69 as u8, 84 as u8, 32 as u8, 47 as u8, 97 as u8, 112 as u8, 105 as u8, 13 as u8, 10 as u8, 13 as u8, 10 as u8]
+    require(zeroCopyBufWriteBytes(&buf, slice(&frame[0 as usize], 12 as usize)))
+    require(zeroCopyBufLen(&buf) == 12 as usize)
+    require(zeroCopyBufWritableLen(&buf) == 20 as usize)
+
+    // Zero-copy splitTo: splits off 8-byte request head without malloc/memcpy
+    let head: ZeroCopyBuf
+    require(zeroCopyBufSplitTo(&buf, 8 as usize, &head))
+    require(zeroCopyBufRefCount(&buf) == 2 as u64)
+    require(zeroCopyBufRefCount(&head) == 2 as u64)
+    require(zeroCopyBufLen(&head) == 8 as usize)
+    require(zeroCopyBufLen(&buf) == 4 as usize)
+
+    let b0: u8 = 0 as u8
+    let b7: u8 = 0 as u8
+    require(zeroCopyBufReadAt(&head, 0 as usize, &b0))
+    require(zeroCopyBufReadAt(&head, 7 as usize, &b7))
+    require(b0 == 71 as u8)
+    require(b7 == 105 as u8)
+
+    let headSlice: []u8 = slice(zeroCopyBufDataPtr(&head), zeroCopyBufLen(&head))
+    require(len(headSlice) == 8 as usize)
+    require(headSlice[0 as usize] == 71 as u8)
+    require(headSlice[7 as usize] == 105 as u8)
+
+    let copied: [u8; 8]
+    require(zeroCopyBufCopyInto(&head, slice(&copied[0 as usize], 8 as usize)) == 8 as usize)
+    require(copied[0 as usize] == 71 as u8)
+    require(copied[7 as usize] == 105 as u8)
+
+    let tail0: u8 = 0 as u8
+    require(zeroCopyBufReadAt(&buf, 0 as usize, &tail0))
+    require(tail0 == 13 as u8)
+
+    // Cannot reset backing arena while split view is alive
+    require(!zeroCopyBufReset(&buf))
+
+    // Freeze head view and verify immutability + clone refcounting
+    require(zeroCopyBufFreeze(&head))
+    require(zeroCopyBufIsFrozen(&head))
+    require(!zeroCopyBufReserve(&head, 1 as usize))
+    let extra: [u8; 2] = [1 as u8, 2 as u8]
+    require(!zeroCopyBufWriteBytes(&head, slice(&extra[0 as usize], 2 as usize)))
+
+    let headClone: ZeroCopyBuf
+    require(zeroCopyBufClone(&head, &headClone))
+    require(zeroCopyBufIsFrozen(&headClone))
+    require(zeroCopyBufRefCount(&buf) == 3 as u64)
+
+    // Release split/cloned views -> refcount returns to 1
+    require(zeroCopyBufRelease(&headClone) == 2 as u64)
+    require(zeroCopyBufRelease(&head) == 1 as u64)
+    require(zeroCopyBufRefCount(&buf) == 1 as u64)
+
+    // Reserve 28 bytes on sole-owner tail compacts unread 4 bytes to offset 0
+    require(zeroCopyBufReserve(&buf, 28 as usize))
+    require(buf.start == 0 as usize)
+    require(buf.end == 4 as usize)
+    require(zeroCopyBufWritableLen(&buf) == 28 as usize)
+    require(zeroCopyBufReadAt(&buf, 0 as usize, &tail0))
+    require(tail0 == 13 as u8)
+
+    // Freeze then reset reclaims arena buffer when refcount == 1
+    require(zeroCopyBufFreeze(&buf))
+    require(zeroCopyBufIsFrozen(&buf))
+    require(zeroCopyBufReset(&buf))
+    require(!zeroCopyBufIsFrozen(&buf))
+    require(zeroCopyBufLen(&buf) == 0 as usize)
+    require(zeroCopyBufWritableLen(&buf) == 32 as usize)
+
+    return 1
+}
+
 require(test_time() == 1)
 require(test_io() == 1)
+require(test_timer_bitmask6() == 1)
+require(test_zero_copy_buf() == 1)
 print("rill io & time tests: OK")

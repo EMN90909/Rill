@@ -5,13 +5,22 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   test-and-benchmark:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout Rill
         uses: actions/checkout@v4
+
+      - name: Install LLVM AOT toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld cmake ninja-build
 
       - name: Checkout Noqeri compiler
         uses: actions/checkout@v4
@@ -24,15 +33,51 @@ jobs:
           cd noqeri-compiler
           make build
 
-      - name: Run Rill Unit Tests
+      - name: Type-check Rill sources and standalone tests
         run: |
           NQ=./noqeri-compiler/build/noqeri
-          for t in tests/test_*.noqeri; do
+          for f in src/*.noqeri benchmarks/bench_rill.noqeri \
+                   tests/test_runtime.noqeri tests/test_channel.noqeri \
+                   tests/test_sync.noqeri tests/test_io_time.noqeri \
+                   tests/test_1m_concurrent.noqeri; do
+            echo "Checking $f..."
+            $NQ check "$f"
+          done
+
+      - name: Run standalone Rill unit tests
+        run: |
+          NQ=./noqeri-compiler/build/noqeri
+          for t in tests/test_runtime.noqeri tests/test_channel.noqeri \
+                   tests/test_sync.noqeri tests/test_io_time.noqeri; do
             echo "Running $t..."
             $NQ run "$t"
           done
 
-      - name: Run Rill Benchmarks
+      - name: Build and run 1M concurrent test (LLVM AOT -O3 --thinlto)
         run: |
           NQ=./noqeri-compiler/build/noqeri
-          /usr/bin/time -p $NQ run benchmarks/bench_rill.noqeri
+          mkdir -p build
+          $NQ build-exe tests/test_1m_concurrent.noqeri build/test_1m_concurrent --backend=llvm -O3 --thinlto
+          time -p ./build/test_1m_concurrent
+          rm -f build/test_1m_concurrent*
+
+      - name: Build and run Rill benchmarks (LLVM AOT -O3 --thinlto)
+        run: |
+          NQ=./noqeri-compiler/build/noqeri
+          mkdir -p build
+          $NQ build-exe benchmarks/bench_rill.noqeri build/bench_rill --backend=llvm -O3 --thinlto
+          time -p ./build/bench_rill
+          rm -f build/bench_rill*
+
+      - name: Run Noqeri ecosystem integration tests (when sibling repos are present)
+        run: |
+          NQ=./noqeri-compiler/build/noqeri
+          if [ -d "../noqeri-bytes" ] && [ -d "../noqeri-json" ] && [ -d "../noqeri-sync" ] && [ -d "../noqeri-web" ]; then
+            echo "Sibling noqeri-* repos detected; running ecosystem suite..."
+            $NQ check tests/test_noqeri_ecosystem.noqeri
+            $NQ run tests/test_noqeri_ecosystem.noqeri
+            $NQ check examples/async_pipeline.noqeri
+            $NQ run examples/async_pipeline.noqeri
+          else
+            echo "Skipping ecosystem & cross-repo example tests: sibling noqeri-* repos not present in standalone Rill CI."
+          fi

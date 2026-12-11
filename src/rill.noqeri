@@ -7,7 +7,8 @@ import "sync.noqeri"
 import "channel.noqeri"
 import "time.noqeri"
 import "io.noqeri"
+import "arena.noqeri"
 
 export function rillVersion(): u64 {
-    return 1 as u64
+    return 2 as u64
 }

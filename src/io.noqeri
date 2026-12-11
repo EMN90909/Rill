@@ -86,3 +86,257 @@ export function streamClose(s: *AsyncStream): void {
     s.interest = 0 as u64
     s.ready = 0 as u64
 }
+
+// ---------------------------------------------------------------------------
+// ZeroCopyBuf (ref-counted zero-copy HTTP/DB frame view + arena reuse)
+// ---------------------------------------------------------------------------
+
+record ZeroCopyBuf {
+    data: *u8
+    cap: usize
+    start: usize
+    end: usize
+    refs: *u64
+    frozen: u64
+}
+
+export function zeroCopyBufInit(buf: *ZeroCopyBuf, backing: []u8, refCount: *u64): bool {
+    if buf == 0 as *ZeroCopyBuf || refCount == 0 as *u64 {
+        return false
+    }
+    let n: usize = len(backing)
+    if n > 0 as usize {
+        buf.data = &backing[0 as usize]
+        buf.cap = n
+    } else {
+        buf.data = 0 as *u8
+        buf.cap = 0 as usize
+    }
+    buf.start = 0 as usize
+    buf.end = 0 as usize
+    buf.refs = refCount
+    buf.frozen = 0 as u64
+    atomic.store(refCount, 1 as u64)
+    return true
+}
+
+export function zeroCopyBufFromFilled(buf: *ZeroCopyBuf, backing: []u8, filledLen: usize, refCount: *u64): bool {
+    if !zeroCopyBufInit(buf, backing, refCount) {
+        return false
+    }
+    if filledLen > buf.cap {
+        return false
+    }
+    buf.end = filledLen
+    return true
+}
+
+export function zeroCopyBufLen(buf: *ZeroCopyBuf): usize {
+    if buf.end <= buf.start {
+        return 0 as usize
+    }
+    return buf.end - buf.start
+}
+
+export function zeroCopyBufCap(buf: *ZeroCopyBuf): usize {
+    return buf.cap
+}
+
+export function zeroCopyBufWritableLen(buf: *ZeroCopyBuf): usize {
+    if buf.frozen != 0 as u64 || buf.end >= buf.cap {
+        return 0 as usize
+    }
+    return buf.cap - buf.end
+}
+
+export function zeroCopyBufRefCount(buf: *ZeroCopyBuf): u64 {
+    if buf.refs == 0 as *u64 {
+        return 0 as u64
+    }
+    return atomic.load(buf.refs)
+}
+
+export function zeroCopyBufIsFrozen(buf: *ZeroCopyBuf): bool {
+    return buf.frozen != 0 as u64
+}
+
+function zeroCopyRetain(refs: *u64): void {
+    if refs == 0 as *u64 {
+        return
+    }
+    let cur: u64 = atomic.load(refs)
+    while atomic.compareExchange(refs, cur, cur + 1 as u64) != cur {
+        cur = atomic.load(refs)
+    }
+}
+
+export function zeroCopyBufClone(src: *ZeroCopyBuf, dst: *ZeroCopyBuf): bool {
+    if src == 0 as *ZeroCopyBuf || dst == 0 as *ZeroCopyBuf {
+        return false
+    }
+    zeroCopyRetain(src.refs)
+    dst.data = src.data
+    dst.cap = src.cap
+    dst.start = src.start
+    dst.end = src.end
+    dst.refs = src.refs
+    dst.frozen = src.frozen
+    return true
+}
+
+export function zeroCopyBufSplitTo(buf: *ZeroCopyBuf, at: usize, outHead: *ZeroCopyBuf): bool {
+    if buf == 0 as *ZeroCopyBuf || outHead == 0 as *ZeroCopyBuf {
+        return false
+    }
+    let avail: usize = zeroCopyBufLen(buf)
+    if at > avail {
+        return false
+    }
+    zeroCopyRetain(buf.refs)
+    outHead.data = buf.data
+    outHead.cap = buf.cap
+    outHead.start = buf.start
+    outHead.end = buf.start + at
+    outHead.refs = buf.refs
+    outHead.frozen = buf.frozen
+    buf.start = buf.start + at
+    return true
+}
+
+export function zeroCopyBufFreeze(buf: *ZeroCopyBuf): bool {
+    if buf == 0 as *ZeroCopyBuf {
+        return false
+    }
+    buf.frozen = 1 as u64
+    return true
+}
+
+export function zeroCopyBufReserve(buf: *ZeroCopyBuf, additional: usize): bool {
+    if buf == 0 as *ZeroCopyBuf || buf.frozen != 0 as u64 {
+        return false
+    }
+    if buf.cap >= buf.end && additional <= buf.cap - buf.end {
+        return true
+    }
+    let unread: usize = zeroCopyBufLen(buf)
+    if buf.start > 0 as usize && buf.cap >= unread && additional <= (buf.cap - unread) {
+        if zeroCopyBufRefCount(buf) <= 1 as u64 && buf.data != 0 as *u8 {
+            let s: []u8 = slice(buf.data, buf.cap)
+            let i: usize = 0 as usize
+            while i < unread {
+                s[i] = s[buf.start + i]
+                i = i + 1 as usize
+            }
+            buf.start = 0 as usize
+            buf.end = unread
+            return true
+        }
+    }
+    return false
+}
+
+export function zeroCopyBufReset(buf: *ZeroCopyBuf): bool {
+    if buf == 0 as *ZeroCopyBuf {
+        return false
+    }
+    if zeroCopyBufRefCount(buf) > 1 as u64 {
+        return false
+    }
+    buf.start = 0 as usize
+    buf.end = 0 as usize
+    buf.frozen = 0 as u64
+    return true
+}
+
+export function zeroCopyBufRelease(buf: *ZeroCopyBuf): u64 {
+    if buf == 0 as *ZeroCopyBuf {
+        return 0 as u64
+    }
+    let rem: u64 = 0 as u64
+    if buf.refs != 0 as *u64 {
+        let cur: u64 = atomic.load(buf.refs)
+        while cur > 0 as u64 {
+            let obs: u64 = atomic.compareExchange(buf.refs, cur, cur - 1 as u64)
+            if obs == cur {
+                rem = cur - 1 as u64
+                cur = 0 as u64
+            } else {
+                cur = obs
+            }
+        }
+    }
+    buf.data = 0 as *u8
+    buf.cap = 0 as usize
+    buf.start = 0 as usize
+    buf.end = 0 as usize
+    buf.refs = 0 as *u64
+    buf.frozen = 0 as u64
+    return rem
+}
+
+export function zeroCopyBufWriteBytes(buf: *ZeroCopyBuf, src: []u8): bool {
+    let n: usize = len(src)
+    if n == 0 as usize {
+        return buf != 0 as *ZeroCopyBuf && buf.frozen == 0 as u64
+    }
+    if !zeroCopyBufReserve(buf, n) {
+        return false
+    }
+    if buf.data == 0 as *u8 {
+        return false
+    }
+    let dst: []u8 = slice(buf.data, buf.cap)
+    let i: usize = 0 as usize
+    while i < n {
+        dst[buf.end + i] = src[i]
+        i = i + 1 as usize
+    }
+    buf.end = buf.end + n
+    return true
+}
+
+export function zeroCopyBufReadAt(buf: *ZeroCopyBuf, offset: usize, outByte: *u8): bool {
+    if buf == 0 as *ZeroCopyBuf || outByte == 0 as *u8 || buf.data == 0 as *u8 {
+        return false
+    }
+    if offset >= zeroCopyBufLen(buf) {
+        return false
+    }
+    let s: []u8 = slice(buf.data, buf.cap)
+    *outByte = s[buf.start + offset]
+    return true
+}
+
+export function zeroCopyBufAdvance(buf: *ZeroCopyBuf, count: usize): bool {
+    if buf == 0 as *ZeroCopyBuf || count > zeroCopyBufLen(buf) {
+        return false
+    }
+    buf.start = buf.start + count
+    return true
+}
+
+export function zeroCopyBufDataPtr(buf: *ZeroCopyBuf): *u8 {
+    if buf == 0 as *ZeroCopyBuf || buf.data == 0 as *u8 {
+        return 0 as *u8
+    }
+    return ((buf.data as usize) + buf.start) as *u8
+}
+
+export function zeroCopyBufCopyInto(buf: *ZeroCopyBuf, dst: []u8): usize {
+    let avail: usize = zeroCopyBufLen(buf)
+    let capDst: usize = len(dst)
+    let toCopy: usize = avail
+    if capDst < toCopy {
+        toCopy = capDst
+    }
+    if toCopy == 0 as usize || buf.data == 0 as *u8 {
+        return 0 as usize
+    }
+    let src: []u8 = slice(buf.data, buf.cap)
+    let i: usize = 0 as usize
+    while i < toCopy {
+        dst[i] = src[buf.start + i]
+        i = i + 1 as usize
+    }
+    return toCopy
+}

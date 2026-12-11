@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+module rill.arena
+
+// Deterministic O(1)-reset linear request/task arena tracked for Leash & Scurry.
+record Arena {
+    cap: usize
+    used: usize
+    peak: usize
+    allocs: u64
+    resets: u64
+}
+
+export function arenaInit(arena: *Arena, cap: usize): bool {
+    if arena == null || cap == 0 as usize { return false }
+    arena.cap = cap
+    arena.used = 0 as usize
+    arena.peak = 0 as usize
+    arena.allocs = 0 as u64
+    arena.resets = 0 as u64
+    return true
+}
+
+export function arenaAlignUp(size: usize, align: usize): usize {
+    if align <= 1 as usize { return size }
+    let mask: usize = align - 1 as usize
+    if (align & mask) == 0 as usize {
+        return (size + mask) & (0 as usize - align)
+    }
+    let rem: usize = size % align
+    if rem == 0 as usize { return size }
+    return size + (align - rem)
+}
+
+export function arenaAlloc(arena: *Arena, size: usize, align: usize): isize {
+    if arena == null || size == 0 as usize { return -1 as isize }
+    let start: usize = arenaAlignUp(arena.used, align)
+    if start > arena.cap || size > arena.cap - start {
+        return -1 as isize
+    }
+    let next: usize = start + size
+    arena.used = next
+    if next > arena.peak {
+        arena.peak = next
+    }
+    arena.allocs = arena.allocs + 1 as u64
+    return start as isize
+}
+
+export function arenaReset(arena: *Arena): void {
+    if arena == null { return }
+    arena.used = 0 as usize
+    arena.resets = arena.resets + 1 as u64
+}
+
+export function arenaRemaining(arena: *Arena): usize {
+    if arena == null || arena.used >= arena.cap { return 0 as usize }
+    return arena.cap - arena.used
+}

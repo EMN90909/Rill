@@ -76,12 +76,10 @@ export function taskIsCancelled(slot: *TaskSlot): bool {
     return atomic.load(&slot.state) == 4 as u64
 }
 
-export function wakerCreate(taskId: u64, slotIndex: usize): Waker {
-    let w: Waker
+export function wakerInit(w: *Waker, taskId: u64, slotIndex: usize): void {
     w.taskId = taskId
     w.slotIndex = slotIndex
     atomic.store(&w.wakeCount, 0 as u64)
-    return w
 }
 
 export function wakerWake(waker: *Waker, slot: *TaskSlot): bool {
@@ -101,4 +99,63 @@ export function joinHandleReady(handle: *JoinHandle): bool {
 
 export function joinHandleResult(handle: *JoinHandle): u64 {
     return atomic.load(&handle.result)
+}
+
+// ---------------------------------------------------------------------------
+// CancellationToken (O(1) child propagation)
+// ---------------------------------------------------------------------------
+
+record CancellationToken {
+    cancelled: u64
+    parentCancelled: *u64
+    grandparentCancelled: *u64
+    rootCancelled: *u64
+}
+
+export function cancellationTokenChild(parent: *CancellationToken, child: *CancellationToken): void {
+    atomic.store(&child.cancelled, 0 as u64)
+    if parent != 0 as *CancellationToken {
+        child.parentCancelled = &parent.cancelled
+        child.grandparentCancelled = parent.parentCancelled
+        if parent.rootCancelled != 0 as *u64 {
+            child.rootCancelled = parent.rootCancelled
+        } else {
+            child.rootCancelled = &parent.cancelled
+        }
+        if isCancelled(parent) {
+            atomic.store(&child.cancelled, 1 as u64)
+        }
+    } else {
+        child.parentCancelled = 0 as *u64
+        child.grandparentCancelled = 0 as *u64
+        child.rootCancelled = 0 as *u64
+    }
+}
+
+export function cancellationTokenInit(tok: *CancellationToken, parent: *CancellationToken): void {
+    cancellationTokenChild(parent, tok)
+}
+
+export function cancel(tok: *CancellationToken): void {
+    atomic.store(&tok.cancelled, 1 as u64)
+}
+
+export function isCancelled(tok: *CancellationToken): bool {
+    if atomic.load(&tok.cancelled) != 0 as u64 {
+        return true
+    }
+    if tok.parentCancelled != 0 as *u64 {
+        if atomic.load(tok.parentCancelled) != 0 as u64 {
+            return true
+        }
+    }
+    if tok.grandparentCancelled != 0 as *u64 {
+        if atomic.load(tok.grandparentCancelled) != 0 as u64 {
+            return true
+        }
+    }
+    if tok.rootCancelled != 0 as *u64 {
+        return atomic.load(tok.rootCancelled) != 0 as u64
+    }
+    return false
 }

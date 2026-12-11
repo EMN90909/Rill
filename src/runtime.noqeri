@@ -3,6 +3,12 @@ module rill.runtime
 
 import "./task.noqeri"
 
+record CoopBudget {
+    remaining: u64
+    initial: u64
+    exhaustedCount: u64
+}
+
 record ReadyQueue {
     head: u64
     tail: u64
@@ -18,6 +24,58 @@ record Runtime {
     ticks: u64
     shutdown: u64
     ready: ReadyQueue
+    lifoSlot: u64
+    hasLifo: u64
+    lifoStreak: u64
+    lifoHits: u64
+    lifoSpills: u64
+    eventInterval: u64
+    ticksSinceIoPoll: u64
+    ioPollCount: u64
+    coop: CoopBudget
+}
+
+export function coopDefaultBudget(): u64 {
+    return 128 as u64
+}
+
+export function runtimeLifoCap(): u64 {
+    return 3 as u64
+}
+
+export function runtimeEventInterval(): u64 {
+    return 61 as u64
+}
+
+export function coopBudgetInit(b: *CoopBudget, initial: u64): void {
+    b.initial = initial
+    b.remaining = initial
+    b.exhaustedCount = 0 as u64
+}
+
+export function coopBudgetConsume(b: *CoopBudget): bool {
+    if b.remaining > 0 as u64 {
+        b.remaining = b.remaining - 1 as u64
+        return true
+    }
+    b.exhaustedCount = b.exhaustedCount + 1 as u64
+    return false
+}
+
+export function coopBudgetReset(b: *CoopBudget): void {
+    b.remaining = b.initial
+}
+
+export function coopBudgetRemaining(b: *CoopBudget): u64 {
+    return b.remaining
+}
+
+export function coopBudgetExhaustedCount(b: *CoopBudget): u64 {
+    return b.exhaustedCount
+}
+
+export function coopBudgetHasRemaining(b: *CoopBudget): bool {
+    return b.remaining > 0 as u64
 }
 
 function readyQueueInit(q: *ReadyQueue, slots: []u64, cap: usize): void {
@@ -37,7 +95,10 @@ export function readyQueuePush(q: *ReadyQueue, val: u64): bool {
     if tail - head >= cap64 {
         return false
     }
-    let idx: usize = (tail % cap64) as usize
+    let mask: u64 = cap64 - 1 as u64
+    let slotRaw: u64 = tail % cap64
+    if (cap64 & mask) == 0 as u64 { slotRaw = tail & mask }
+    let idx: usize = slotRaw as usize
     q.slots[idx] = val
     atomic.fence()
     atomic.store(&q.tail, tail + 1 as u64)
@@ -54,7 +115,10 @@ function readyQueuePop(q: *ReadyQueue, out: *u64): bool {
     if head >= tail {
         return false
     }
-    let idx: usize = (head % cap64) as usize
+    let mask: u64 = cap64 - 1 as u64
+    let slotRaw: u64 = head % cap64
+    if (cap64 & mask) == 0 as u64 { slotRaw = head & mask }
+    let idx: usize = slotRaw as usize
     *out = q.slots[idx]
     atomic.fence()
     atomic.store(&q.head, head + 1 as u64)
@@ -69,21 +133,71 @@ export function runtimeInit(rt: *Runtime, workerCount: usize, maxTasks: usize, r
     atomic.store(&rt.ticks, 0 as u64)
     atomic.store(&rt.shutdown, 0 as u64)
     readyQueueInit(&rt.ready, readySlots, readyCap)
+    rt.lifoSlot = 0 as u64
+    rt.hasLifo = 0 as u64
+    rt.lifoStreak = 0 as u64
+    rt.lifoHits = 0 as u64
+    rt.lifoSpills = 0 as u64
+    rt.eventInterval = runtimeEventInterval()
+    rt.ticksSinceIoPoll = 0 as u64
+    rt.ioPollCount = 0 as u64
+    coopBudgetInit(&rt.coop, coopDefaultBudget())
 }
 
-export function runtimeSpawn(rt: *Runtime, slot: *TaskSlot, slotIndex: usize, id: u64, pollFnId: u64, ctx: u64, priority: u64): JoinHandle {
+export function runtimeSpawn(rt: *Runtime, slot: *TaskSlot, slotIndex: usize, id: u64, pollFnId: u64, ctx: u64, priority: u64, handle: *JoinHandle): void {
     taskInit(slot, id, pollFnId, ctx, priority)
     let active: u64 = atomic.load(&rt.activeTasks)
     while atomic.compareExchange(&rt.activeTasks, active, active + 1 as u64) != active {
         active = atomic.load(&rt.activeTasks)
     }
     readyQueuePush(&rt.ready, slotIndex as u64)
-    let handle: JoinHandle
     handle.taskId = id
     handle.slotIndex = slotIndex
     atomic.store(&handle.done, 0 as u64)
     atomic.store(&handle.result, 0 as u64)
-    return handle
+}
+
+export function runtimeWakeLifo(rt: *Runtime, slotIndex: u64): bool {
+    if atomic.load(&rt.shutdown) != 0 as u64 {
+        return false
+    }
+    if rt.lifoStreak < runtimeLifoCap() {
+        if rt.hasLifo == 0 as u64 {
+            rt.lifoSlot = slotIndex
+            rt.hasLifo = 1 as u64
+            return true
+        }
+        let evicted: u64 = rt.lifoSlot
+        if readyQueuePush(&rt.ready, evicted) {
+            rt.lifoSlot = slotIndex
+            return true
+        }
+        return false
+    }
+    rt.lifoSpills = rt.lifoSpills + 1 as u64
+    return readyQueuePush(&rt.ready, slotIndex)
+}
+
+function runtimePopNext(rt: *Runtime, out: *u64): bool {
+    if rt.hasLifo != 0 as u64 && rt.lifoStreak < runtimeLifoCap() {
+        *out = rt.lifoSlot
+        rt.hasLifo = 0 as u64
+        rt.lifoStreak = rt.lifoStreak + 1 as u64
+        rt.lifoHits = rt.lifoHits + 1 as u64
+        return true
+    }
+    if readyQueuePop(&rt.ready, out) {
+        rt.lifoStreak = 0 as u64
+        return true
+    }
+    if rt.hasLifo != 0 as u64 {
+        *out = rt.lifoSlot
+        rt.hasLifo = 0 as u64
+        rt.lifoStreak = 1 as u64
+        rt.lifoHits = rt.lifoHits + 1 as u64
+        return true
+    }
+    return false
 }
 
 export function runtimeYieldNow(rt: *Runtime, slot: *TaskSlot, slotIndex: usize): bool {
@@ -94,14 +208,17 @@ export function runtimeYieldNow(rt: *Runtime, slot: *TaskSlot, slotIndex: usize)
     return readyQueuePush(&rt.ready, slotIndex as u64)
 }
 
-export function runtimeTick(rt: *Runtime): bool {
+export function runtimeTickWithIo(rt: *Runtime, outSlot: *u64, outPollIo: *bool): bool {
+    *outPollIo = false
     if atomic.load(&rt.shutdown) != 0 as u64 {
         return false
     }
     let slotIdx: u64 = 0 as u64
-    if !readyQueuePop(&rt.ready, &slotIdx) {
+    if !runtimePopNext(rt, &slotIdx) {
         return false
     }
+    *outSlot = slotIdx
+    coopBudgetReset(&rt.coop)
     let active: u64 = atomic.load(&rt.activeTasks)
     while active > 0 as u64 && atomic.compareExchange(&rt.activeTasks, active, active - 1 as u64) != active {
         active = atomic.load(&rt.activeTasks)
@@ -114,7 +231,24 @@ export function runtimeTick(rt: *Runtime): bool {
     while atomic.compareExchange(&rt.ticks, t, t + 1 as u64) != t {
         t = atomic.load(&rt.ticks)
     }
+    rt.ticksSinceIoPoll = rt.ticksSinceIoPoll + 1 as u64
+    if rt.eventInterval > 0 as u64 && rt.ticksSinceIoPoll >= rt.eventInterval {
+        rt.ticksSinceIoPoll = 0 as u64
+        rt.ioPollCount = rt.ioPollCount + 1 as u64
+        *outPollIo = true
+    }
     return true
+}
+
+export function runtimeTickSlot(rt: *Runtime, outSlot: *u64): bool {
+    let pollIo: bool = false
+    return runtimeTickWithIo(rt, outSlot, &pollIo)
+}
+
+export function runtimeTick(rt: *Runtime): bool {
+    let slotIdx: u64 = 0 as u64
+    let pollIo: bool = false
+    return runtimeTickWithIo(rt, &slotIdx, &pollIo)
 }
 
 export function runtimeDrive(rt: *Runtime, maxTicks: usize): usize {
@@ -156,4 +290,40 @@ export function runtimeActiveTasks(rt: *Runtime): u64 {
 
 export function runtimeCompletedTasks(rt: *Runtime): u64 {
     return atomic.load(&rt.completedTasks)
+}
+
+export function runtimeLifoHits(rt: *Runtime): u64 {
+    return rt.lifoHits
+}
+
+export function runtimeLifoSpills(rt: *Runtime): u64 {
+    return rt.lifoSpills
+}
+
+export function runtimeLifoStreak(rt: *Runtime): u64 {
+    return rt.lifoStreak
+}
+
+export function runtimeIoPollCount(rt: *Runtime): u64 {
+    return rt.ioPollCount
+}
+
+export function runtimeTicksSinceIoPoll(rt: *Runtime): u64 {
+    return rt.ticksSinceIoPoll
+}
+
+export function runtimeSetEventInterval(rt: *Runtime, interval: u64): void {
+    rt.eventInterval = interval
+}
+
+export function runtimeCoopConsume(rt: *Runtime): bool {
+    return coopBudgetConsume(&rt.coop)
+}
+
+export function runtimeCoopRemaining(rt: *Runtime): u64 {
+    return coopBudgetRemaining(&rt.coop)
+}
+
+export function runtimeSetCoopBudget(rt: *Runtime, budget: u64): void {
+    coopBudgetInit(&rt.coop, budget)
 }

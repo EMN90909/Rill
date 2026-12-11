@@ -91,6 +91,7 @@ function testNotify(): void {
     require(!pollNotified(&n))
 
     // Register waiters then notifyAll
+    notifyInit(&n)
     require(!pollNotified(&n))
     require(!pollNotified(&n))
     notifyAll(&n)
@@ -150,7 +151,7 @@ function testCancellationToken(): void {
     require(isCancelled(&standalone))
 }
 
-export function main(): void {
+function run_sync_tests(): void {
     testAsyncMutex()
     testAsyncRwLock()
     testAsyncSemaphore()
@@ -160,3 +161,5 @@ export function main(): void {
     testCancellationToken()
     print("rill sync tests: OK")
 }
+
+run_sync_tests()

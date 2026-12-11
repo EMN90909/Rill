@@ -79,22 +79,32 @@ export function mpscInit(ch: *MpscChannel, backing: []u64): void {
 export function mpscTrySend(ch: *MpscChannel, value: u64): bool {
     if ch.cap == 0 as usize { return false }
     if atomic.load(&ch.closed) != 0 as u64 { return false }
+    let cap64: u64 = ch.cap as u64
     let h: u64 = atomic.load(&ch.head)
     let t: u64 = atomic.load(&ch.tail)
-    if t - h >= ch.cap as u64 { return false }
-    let idx: usize = (t % (ch.cap as u64)) as usize
+    if t - h >= cap64 { return false }
+    let mask: u64 = cap64 - 1 as u64
+    let slotRaw: u64 = t % cap64
+    if (cap64 & mask) == 0 as u64 { slotRaw = t & mask }
+    let idx: usize = slotRaw as usize
     ch.slots[idx] = value
+    atomic.fence()
     atomic.store(&ch.tail, t + 1 as u64)
     return true
 }
 
 export function mpscTryRecv(ch: *MpscChannel, out: *u64): bool {
     if ch.cap == 0 as usize { return false }
+    let cap64: u64 = ch.cap as u64
     let h: u64 = atomic.load(&ch.head)
     let t: u64 = atomic.load(&ch.tail)
     if h >= t { return false }
-    let idx: usize = (h % (ch.cap as u64)) as usize
+    let mask: u64 = cap64 - 1 as u64
+    let slotRaw: u64 = h % cap64
+    if (cap64 & mask) == 0 as u64 { slotRaw = h & mask }
+    let idx: usize = slotRaw as usize
     out[0 as usize] = ch.slots[idx]
+    atomic.fence()
     atomic.store(&ch.head, h + 1 as u64)
     return true
 }

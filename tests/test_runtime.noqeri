@@ -17,12 +17,14 @@ function test_task_and_waker(): int {
     require(!taskIsDone(&slot))
     require(!taskIsCancelled(&slot))
 
-    let waker: Waker = wakerCreate(1 as u64, 0 as usize)
+    let waker: Waker
+    wakerInit(&waker, 1 as u64, 0 as usize)
     require(wakerWake(&waker, &slot))
     require(atomic.load(&waker.wakeCount) == 1 as u64)
     require(atomic.load(&slot.woken) == 1 as u64)
 
-    let wrongWaker: Waker = wakerCreate(99 as u64, 0 as usize)
+    let wrongWaker: Waker
+    wakerInit(&wrongWaker, 99 as u64, 0 as usize)
     require(!wakerWake(&wrongWaker, &slot))
 
     require(taskCancel(&slot))
@@ -50,7 +52,8 @@ function test_runtime_and_join_handle(): int {
     require(runtimeCompletedTasks(&rt) == 0 as u64)
 
     let slot0: TaskSlot
-    let h0: JoinHandle = runtimeSpawn(&rt, &slot0, 0 as usize, 101 as u64, 1 as u64, 7 as u64, 0 as u64)
+    let h0: JoinHandle
+    runtimeSpawn(&rt, &slot0, 0 as usize, 101 as u64, 1 as u64, 7 as u64, 0 as u64, &h0)
     require(runtimeActiveTasks(&rt) == 1 as u64)
     require(!joinHandleReady(&h0))
 
@@ -75,6 +78,147 @@ function test_runtime_and_join_handle(): int {
     return 1
 }
 
+function test_lifo_coop_io_cadence(): int {
+    require(runtimeLifoCap() == 3 as u64)
+    require(coopDefaultBudget() == 128 as u64)
+    require(runtimeEventInterval() == 61 as u64)
+
+    let readySlots: [u64; 128]
+    let rt: Runtime
+    runtimeInit(&rt, 1 as usize, 128 as usize, slice(&readySlots[0 as usize], 128 as usize), 128 as usize)
+
+    // Enqueue peer task 99 in FIFO ready queue
+    require(readyQueuePush(&rt.ready, 99 as u64))
+
+    // Wake 10, 11, 12 via LIFO fast-path (up to cap=3 consecutive LIFO runs)
+    let outSlot: u64 = 0 as u64
+    require(runtimeWakeLifo(&rt, 10 as u64))
+    require(runtimeTickSlot(&rt, &outSlot))
+    require(outSlot == 10 as u64)
+    require(runtimeLifoStreak(&rt) == 1 as u64)
+    require(runtimeLifoHits(&rt) == 1 as u64)
+
+    require(runtimeWakeLifo(&rt, 11 as u64))
+    require(runtimeTickSlot(&rt, &outSlot))
+    require(outSlot == 11 as u64)
+    require(runtimeLifoStreak(&rt) == 2 as u64)
+
+    require(runtimeWakeLifo(&rt, 12 as u64))
+    require(runtimeTickSlot(&rt, &outSlot))
+    require(outSlot == 12 as u64)
+    require(runtimeLifoStreak(&rt) == 3 as u64)
+
+    // 4th consecutive wake hits the 3x LIFO cap and spills to FIFO behind peer task 99
+    require(runtimeWakeLifo(&rt, 13 as u64))
+    require(runtimeLifoSpills(&rt) == 1 as u64)
+
+    // Next tick drains peer task 99 from FIFO and resets LIFO streak
+    require(runtimeTickSlot(&rt, &outSlot))
+    require(outSlot == 99 as u64)
+    require(runtimeLifoStreak(&rt) == 0 as u64)
+
+    // Next tick runs spilled task 13
+    require(runtimeTickSlot(&rt, &outSlot))
+    require(outSlot == 13 as u64)
+
+    // Eviction test: two LIFO wakes before a tick evicts the older one to FIFO
+    require(runtimeWakeLifo(&rt, 20 as u64))
+    require(runtimeWakeLifo(&rt, 21 as u64))
+    require(runtimeTickSlot(&rt, &outSlot))
+    require(outSlot == 21 as u64)
+    require(runtimeTickSlot(&rt, &outSlot))
+    require(outSlot == 20 as u64)
+
+    // CoopBudget standalone test
+    let budget: CoopBudget
+    coopBudgetInit(&budget, 3 as u64)
+    require(coopBudgetRemaining(&budget) == 3 as u64)
+    require(coopBudgetHasRemaining(&budget))
+    require(coopBudgetConsume(&budget))
+    require(coopBudgetConsume(&budget))
+    require(coopBudgetConsume(&budget))
+    require(!coopBudgetHasRemaining(&budget))
+    require(!coopBudgetConsume(&budget))
+    require(coopBudgetExhaustedCount(&budget) == 1 as u64)
+    coopBudgetReset(&budget)
+    require(coopBudgetRemaining(&budget) == 3 as u64)
+    require(coopBudgetConsume(&budget))
+
+    // Runtime-integrated CoopBudget reset per tick
+    runtimeSetCoopBudget(&rt, 2 as u64)
+    require(runtimeCoopConsume(&rt))
+    require(runtimeCoopConsume(&rt))
+    require(!runtimeCoopConsume(&rt))
+    require(runtimeWakeLifo(&rt, 30 as u64))
+    require(runtimeTickSlot(&rt, &outSlot))
+    require(runtimeCoopRemaining(&rt) == 2 as u64)
+
+    // Periodic I/O poll cadence: event_interval = 61 ticks
+    let rtIo: Runtime
+    let ioSlots: [u64; 128]
+    runtimeInit(&rtIo, 1 as usize, 128 as usize, slice(&ioSlots[0 as usize], 128 as usize), 128 as usize)
+    let k: usize = 0 as usize
+    while k < 60 as usize {
+        require(readyQueuePush(&rtIo.ready, k as u64))
+        let pollIo: bool = true
+        require(runtimeTickWithIo(&rtIo, &outSlot, &pollIo))
+        require(!pollIo)
+        require(runtimeIoPollCount(&rtIo) == 0 as u64)
+        k = k + 1 as usize
+    }
+    require(readyQueuePush(&rtIo.ready, 60 as u64))
+    let poll61: bool = false
+    require(runtimeTickWithIo(&rtIo, &outSlot, &poll61))
+    require(poll61)
+    require(runtimeIoPollCount(&rtIo) == 1 as u64)
+    require(runtimeTicksSinceIoPoll(&rtIo) == 0 as u64)
+
+    return 1
+}
+
+function test_cancellation_token_child(): int {
+    let root: CancellationToken
+    let child: CancellationToken
+    let grandchild: CancellationToken
+    let greatGrandchild: CancellationToken
+    cancellationTokenInit(&root, 0 as *CancellationToken)
+    cancellationTokenChild(&root, &child)
+    cancellationTokenChild(&child, &grandchild)
+    cancellationTokenChild(&grandchild, &greatGrandchild)
+
+    require(!isCancelled(&root))
+    require(!isCancelled(&child))
+    require(!isCancelled(&grandchild))
+    require(!isCancelled(&greatGrandchild))
+
+    // Independent branch cancellation does not cancel root
+    let branch: CancellationToken
+    let branchChild: CancellationToken
+    cancellationTokenChild(&root, &branch)
+    cancellationTokenChild(&branch, &branchChild)
+    cancel(&branch)
+    require(isCancelled(&branch))
+    require(isCancelled(&branchChild))
+    require(!isCancelled(&root))
+    require(!isCancelled(&child))
+
+    // Cancelling root propagates in O(1) to child, grandchild, great-grandchild
+    cancel(&root)
+    require(isCancelled(&root))
+    require(isCancelled(&child))
+    require(isCancelled(&grandchild))
+    require(isCancelled(&greatGrandchild))
+
+    // Child created from already-cancelled parent is immediately cancelled
+    let lateChild: CancellationToken
+    cancellationTokenChild(&root, &lateChild)
+    require(isCancelled(&lateChild))
+
+    return 1
+}
+
 require(test_task_and_waker() == 1)
 require(test_runtime_and_join_handle() == 1)
+require(test_lifo_coop_io_cadence() == 1)
+require(test_cancellation_token_child() == 1)
 print("rill task & runtime tests: OK")

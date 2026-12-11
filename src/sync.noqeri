@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 module rill.sync
 
+import "./task.noqeri"
+
 // Async Synchronization Primitives for Rill
 
 // ---------------------------------------------------------------------------
@@ -37,11 +39,6 @@ record AsyncBarrier {
 record OnceCell {
     state: u64      // 0 = uninit, 1 = initing, 2 = ready
     value: u64
-}
-
-record CancellationToken {
-    cancelled: u64
-    parentCancelled: *u64
 }
 
 // ---------------------------------------------------------------------------
@@ -250,6 +247,12 @@ export function notifyOne(n: *Notify): void {
     while atomic.compareExchange(&n.notified, cur, cur + 1 as u64) != cur {
         cur = atomic.load(&n.notified)
     }
+    let w: u64 = atomic.load(&n.waiters)
+    while w > 0 as u64 {
+        let obs: u64 = atomic.compareExchange(&n.waiters, w, w - 1 as u64)
+        if obs == w { return }
+        w = obs
+    }
 }
 
 export function notifyAll(n: *Notify): void {
@@ -344,31 +347,4 @@ export function onceCellGet(cell: *OnceCell, outVal: *u64): bool {
 
 export function onceCellIsReady(cell: *OnceCell): bool {
     return atomic.load(&cell.state) == onceReady()
-}
-
-// ---------------------------------------------------------------------------
-// CancellationToken
-// ---------------------------------------------------------------------------
-
-export function cancellationTokenInit(tok: *CancellationToken, parent: *CancellationToken): void {
-    atomic.store(&tok.cancelled, 0 as u64)
-    if parent != 0 as *CancellationToken {
-        tok.parentCancelled = &parent.cancelled
-    } else {
-        tok.parentCancelled = 0 as *u64
-    }
-}
-
-export function cancel(tok: *CancellationToken): void {
-    atomic.store(&tok.cancelled, 1 as u64)
-}
-
-export function isCancelled(tok: *CancellationToken): bool {
-    if atomic.load(&tok.cancelled) != 0 as u64 {
-        return true
-    }
-    if tok.parentCancelled != 0 as *u64 {
-        return atomic.load(tok.parentCancelled) != 0 as u64
-    }
-    return false
 }

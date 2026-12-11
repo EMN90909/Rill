@@ -33,7 +33,8 @@ function run_1m_concurrent(): u64 {
 
     while i < total {
         let idx: usize = (i % 1024 as u64) as usize
-        let jh: JoinHandle = runtimeSpawn(&rt, &tasks[idx], idx, i + 1 as u64, 1 as u64, 0 as u64, 0 as u64)
+        let jh: JoinHandle
+        runtimeSpawn(&rt, &tasks[idx], idx, i + 1 as u64, 1 as u64, 0 as u64, 0 as u64, &jh)
         let d: u64 = runtimeDrive(&rt, 1 as usize)
 
         if mpscTrySend(&ch, i) {
