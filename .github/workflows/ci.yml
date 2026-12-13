@@ -81,3 +81,9 @@ jobs:
           else
             echo "Skipping ecosystem & cross-repo example tests: sibling noqeri-* repos not present in standalone Rill CI."
           fi
+
+  native-reactor:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: cc -std=c11 -O2 -Wall -Wextra -Werror native/reactor.c tests/native_reactor.c -o /tmp/rill-reactor && /tmp/rill-reactor
